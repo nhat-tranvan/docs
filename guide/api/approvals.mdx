@@ -10,31 +10,68 @@ An agent run started from the API, the CLI or the [Claude Connector](/guide/mcp/
 
 A chat run asks CloudThinker a question with the token owner's rights and spends credits. The token needs `chat:runs:write`. The `POST` returns `201` at once, usually with `status: pending`; poll the run until it reaches a final status.
 
-```bash
-API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
-created=$(curl -sS --fail-with-body -X POST "$API/chat/runs" \
-  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -d '{"prompt": "Summarize the open critical incidents"}') || { echo "$created" >&2; exit 1; }
-run_id=$(jq -er '.id' <<<"$created") || exit 1
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
+    created=$(curl -sS --fail-with-body -X POST "$API/chat/runs" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: $(uuidgen)" \
+      -d '{"prompt": "Summarize the open critical incidents"}') || { echo "$created" >&2; exit 1; }
+    run_id=$(jq -er '.id' <<<"$created") || exit 1
 
-asked=""
-deadline=$((SECONDS + 1800))   # give up after 30 minutes
-while :; do
-  run=$(curl -sS --fail-with-body "$API/chat/runs/$run_id" \
-    -H "Authorization: Bearer $CLOUDTHINKER_TOKEN") || { echo "$run" >&2; exit 1; }
-  status=$(jq -r '.status' <<<"$run")
-  case "$status" in
-    succeeded|failed|cancelled) break ;;
-    required_approval) [ -n "$asked" ] || echo "Approve in the app: $(jq -r '.url // "see Approvals"' <<<"$run")"; asked=1 ;;
-  esac
-  [ "$SECONDS" -lt "$deadline" ] || { echo "Still $status after 30 minutes" >&2; exit 1; }
-  sleep 5
-done
-echo "$run"
-[ "$status" = succeeded ]
-```
+    asked=""
+    deadline=$((SECONDS + 1800))   # give up after 30 minutes
+    while :; do
+      run=$(curl -sS --fail-with-body "$API/chat/runs/$run_id" \
+        -H "Authorization: Bearer $CLOUDTHINKER_TOKEN") || { echo "$run" >&2; exit 1; }
+      status=$(jq -r '.status' <<<"$run")
+      case "$status" in
+        succeeded|failed|cancelled) break ;;
+        required_approval) [ -n "$asked" ] || echo "Approve in the app: $(jq -r '.url // "see Approvals"' <<<"$run")"; asked=1 ;;
+      esac
+      [ "$SECONDS" -lt "$deadline" ] || { echo "Still $status after 30 minutes" >&2; exit 1; }
+      sleep 5
+    done
+    echo "$run"
+    [ "$status" = succeeded ]
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $api = "https://app.cloudthinker.io/api/public/v1/workspaces/$env:WORKSPACE_ID"
+    $created = '{"prompt": "Summarize the open critical incidents"}' |
+      curl.exe -sS --fail-with-body -X POST "$api/chat/runs" `
+        -H "Authorization: Bearer $env:CLOUDTHINKER_TOKEN" `
+        -H "Content-Type: application/json" `
+        -H "Idempotency-Key: $([guid]::NewGuid())" `
+        --data-binary "@-"
+    if ($LASTEXITCODE -ne 0) { throw "$created" }
+    $runId = ($created | ConvertFrom-Json).id
+    if (-not $runId) { throw "No run ID: $created" }
+
+    $asked = $false
+    $deadline = (Get-Date).AddMinutes(30)   # give up after 30 minutes
+    while ($true) {
+      $run = curl.exe -sS --fail-with-body "$api/chat/runs/$runId" `
+        -H "Authorization: Bearer $env:CLOUDTHINKER_TOKEN"
+      if ($LASTEXITCODE -ne 0) { throw "$run" }
+      $state = $run | ConvertFrom-Json
+      if ($state.status -in "succeeded", "failed", "cancelled") { break }
+      if ($state.status -eq "required_approval" -and -not $asked) {
+        $url = if ($state.url) { $state.url } else { "see Approvals" }
+        Write-Host "Approve in the app: $url"
+        $asked = $true
+      }
+      if ((Get-Date) -ge $deadline) { throw "Still $($state.status) after 30 minutes" }
+      Start-Sleep -Seconds 5
+    }
+    $run
+    if ($state.status -ne "succeeded") { throw "Run $($state.status)" }
+    ```
+  </Tab>
+</Tabs>
 
 ```json
 {
