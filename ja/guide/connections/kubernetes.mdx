@@ -214,8 +214,28 @@ ClusterRoleBinding はすべての名前空間でロールを付与するため�
 カスタムリソースは対象外のため、エージェントは Argo CD のアプリケーションや Istio の仮想サービスなど、CRD ベースのオブジェクトを見られません。見られるようにするには、各リソースの API グループを含むルールを ClusterRole に追加します。
 
 <Tip>
-ロールは必要なものに絞ってください。ConfigMap に機密の値がある場合は `configmaps` を、RBAC の確認が不要な場合は `rbac.authorization.k8s.io` のルールを削除します。回答に `403` が出た場合、ロールに不足しているリソースが示されます。
+ロールは必要なものに絞ってください。ConfigMap に機密の値がある場合は `configmaps` を、RBAC の確認が不要な場合は `rbac.authorization.k8s.io` のルールを削除します。ワークロードの spec（pods、deployments、statefulsets、jobs、cronjobs）も読めるため、`env: value:` に直接書いたパスワードはエージェントに見えます。代わりに `secretKeyRef` または `envFrom.secretRef` で参照してください。回答に `403` が出た場合、ロールに不足しているリソースが示されます。
 </Tip>
+
+### 付与してはいけない権限
+
+<Warning>
+次の権限は、読み取り専用のロールを、認証情報を読んだりコマンドを実行したりできるロールに変えてしまいます。`cloudthinker-reader` にバインドするどのロールにも含めないでください。
+
+- **`resources` または `apiGroups` の `"*"`。** すべてのリソースとサブリソースに一致し、`get`、`list`、`watch` だけでも Secret と `pods/exec` が含まれます。
+- **`secrets`。** `get` だけで、保存されているパスワードやキーがすべて返ります。
+- **`pods/exec` と `pods/attach`。** エージェントがコンテナ内で、そのコンテナ自身の認証情報を使ってコマンドを実行できます。多くのクラスターでは、`get` だけでセッションを開けます。
+- **`pods/portforward`。** データベースなど、Pod の任意のポートへの直接のネットワーク経路を開きます。
+- **`nodes/proxy`。** 各ノードの kubelet API に届き、そのノード上の任意の Pod でコマンドを実行できます。
+- **`impersonate`、`escalate`、`bind` の動詞。** アカウントが別のユーザーとして動いたり、自分により多くの権限を付与したりできます。
+
+ロールを変更したら、アカウントを確認してください。どちらのコマンドも `no` と表示される必要があります。
+
+```bash
+kubectl auth can-i get pods/exec --as=system:serviceaccount:cloudthinker:cloudthinker-reader
+kubectl auth can-i get secrets --as=system:serviceaccount:cloudthinker:cloudthinker-reader
+```
+</Warning>
 
 ## 書き込みアクセス
 
@@ -324,7 +344,7 @@ Which nodes are under memory or disk pressure, and what is using the most memory
 Which service accounts are bound to cluster-admin?
 ```
 
-## トークンをローテーションする
+## トークンのローテーションと取り消し
 
 Kubernetes は単一接続のサービスのため、正常な状態では鉛筆アイコンや **Edit Instance** ダイアログはありません。新しいトークンを先に作成し、古い Secret は最後に削除してください。先に削除すると、機能する代わりのものができる前にクラスターから切り離されます。
 
@@ -379,6 +399,24 @@ Kubernetes は単一接続のサービスのため、正常な状態では鉛筆
 
 ポリシーで長期間有効な認証情報が禁止されている場合は、Secret を使わず、`kubectl create token cloudthinker-reader -n cloudthinker --duration=<time>` による短期のトークンで kubeconfig を作成します。そのトークンが期限切れになると接続が壊れるため、そのたびに kubeconfig を作り直してアップロードします。
 
+### アクセスを取り消す
+
+`cloudthinker-reader-token` のトークンは期限切れになりません。CloudThinker のアクセスをすぐに遮断するには、その Secret を削除します（ローテーション後は `cloudthinker-reader-token-2`）。
+
+```bash
+kubectl delete secret cloudthinker-reader-token -n cloudthinker
+```
+
+Secret が消えると、Kubernetes はすぐにそのトークンを拒否します。新しいトークンでアクセスを戻すには、もう一度 `kubectl apply -f cloudthinker-reader.yaml` を実行し、ステップ 2 から kubeconfig を作り直して、詳細パネルの **Replace credentials** でアップロードします。
+
+CloudThinker がクラスターで使うものをすべて削除するには、次を実行します。
+
+```bash
+kubectl delete clusterrolebinding cloudthinker-reader
+kubectl delete clusterrole cloudthinker-reader
+kubectl delete namespace cloudthinker
+```
+
 ## トラブルシューティング
 
 テストが失敗すると、`Failed to connect to Kubernetes:` に続いて `kubectl get nodes` の最初のエラー行が表示されます。その行を下の項目と照合してください。
@@ -388,7 +426,7 @@ CloudThinker が kubeconfig の API サーバーに到達できませんでし�
 </Accordion>
 
 <Accordion title="error: You must be logged in to the server (Unauthorized)">
-トークンが誤っている、期限切れ、または取り消されています。`cloudthinker-reader-token` の Secret がまだ存在することを確認してから、ステップ 2 から kubeconfig を作り直し、[トークンをローテーションする](#トークンをローテーションする)の手順でアップロードしてください。
+トークンが誤っている、期限切れ、または取り消されています。`cloudthinker-reader-token` の Secret がまだ存在することを確認してから、ステップ 2 から kubeconfig を作り直し、[トークンのローテーションと取り消し](#トークンのローテーションと取り消し)の手順でアップロードしてください。
 </Accordion>
 
 <Accordion title="回答に Error from server (Forbidden) が出る">
@@ -412,7 +450,7 @@ Metrics Server がインストールされていないか、準備ができて�
 <ConnectionSecurity />
 
 - **Secret をロールに含めない。** 上記のマニフェストは Secret の読み取りを一切付与しないため、エージェントは Secret オブジェクトを読めません。Pod のログと ConfigMap は読めるため、機密データが含まれる場合は `pods/log` や `configmaps` をロールから削除してください。Pod の spec に直接設定された環境変数の値は `pods` を通じて読めるため、機密の値は Secret に移してください。
-- **トークンをローテーションする。** トークンの Secret は自動では期限切れにならないため、通常のスケジュールでローテーションしてください。[トークンをローテーションする](#トークンをローテーションする)を参照してください。
+- **トークンをローテーションする。** トークンの Secret は自動では期限切れにならないため、通常のスケジュールでローテーションしてください。[トークンのローテーションと取り消し](#トークンのローテーションと取り消し)を参照してください。
 - **1 つのコマンドで取り消す。** トークンの Secret を削除するとすぐにアクセスを遮断でき、`cloudthinker` 名前空間と ClusterRole およびバインディングを削除するとすべてを取り除けます。
 
 ## 関連ページ
