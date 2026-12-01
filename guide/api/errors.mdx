@@ -132,28 +132,60 @@ The CLI sends a fresh key on every write unless you pass your own with `--key`. 
 
 Retry when the error's `retryable` is `true`, on a `502`, `503` or `504` even without a JSON body, and on a network failure, where `curl` reports status `000`. Wait the seconds in `Retry-After` when the response has it, and double the wait otherwise. Add a little random jitter, and give up after a few tries. Keep the same `Idempotency-Key` on every try so a write runs at most once:
 
-```bash
-key=$(uuidgen)
-for attempt in 1 2 3 4 5; do
-  rm -f body.json headers.txt
-  status=$(curl -sS -o body.json -D headers.txt -w '%{http_code}' -X POST \
-    "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/chat/runs" \
-    -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-    -H "Content-Type: application/json" \
-    -H "Idempotency-Key: $key" \
-    -d '{"prompt": "Summarize the open critical incidents"}') || status=000
-  case "$status" in
-    2??) break ;;
-    000|502|503|504) ;;
-    *) [ "$(jq -r '.error.retryable' body.json 2>/dev/null)" = true ] || break ;;
-  esac
-  [ "$attempt" -lt 5 ] || break
-  delay=$(grep -i '^retry-after:' headers.txt 2>/dev/null | tail -n 1 | tr -dc '0-9')
-  sleep $(( ${delay:-$((2 ** attempt))} + RANDOM % 3 ))
-done
-echo "HTTP $status"
-[ -f body.json ] && cat body.json
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    key=$(uuidgen)
+    for attempt in 1 2 3 4 5; do
+      rm -f body.json headers.txt
+      status=$(curl -sS -o body.json -D headers.txt -w '%{http_code}' -X POST \
+        "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/chat/runs" \
+        -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+        -H "Content-Type: application/json" \
+        -H "Idempotency-Key: $key" \
+        -d '{"prompt": "Summarize the open critical incidents"}') || status=000
+      case "$status" in
+        2??) break ;;
+        000|502|503|504) ;;
+        *) [ "$(jq -r '.error.retryable' body.json 2>/dev/null)" = true ] || break ;;
+      esac
+      [ "$attempt" -lt 5 ] || break
+      delay=$(grep -i '^retry-after:' headers.txt 2>/dev/null | tail -n 1 | tr -dc '0-9')
+      sleep $(( ${delay:-$((2 ** attempt))} + RANDOM % 3 ))
+    done
+    echo "HTTP $status"
+    [ -f body.json ] && cat body.json
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $key = [guid]::NewGuid().ToString()
+    foreach ($attempt in 1..5) {
+      Remove-Item body.json, headers.txt -ErrorAction Ignore
+      $status = '{"prompt": "Summarize the open critical incidents"}' |
+        curl.exe -sS -o body.json -D headers.txt -w '%{http_code}' -X POST `
+          "https://app.cloudthinker.io/api/public/v1/workspaces/$env:WORKSPACE_ID/chat/runs" `
+          -H "Authorization: Bearer $env:CLOUDTHINKER_TOKEN" `
+          -H "Content-Type: application/json" `
+          -H "Idempotency-Key: $key" `
+          --data-binary "@-"
+      if ($LASTEXITCODE -ne 0) { $status = "000" }
+      if ($status -like "2??") { break }
+      if ($status -notin "000", "502", "503", "504") {
+        $retryable = try { (Get-Content body.json -Raw -ErrorAction Stop | ConvertFrom-Json).error.retryable } catch { $false }
+        if (-not $retryable) { break }
+      }
+      if ($attempt -ge 5) { break }
+      $delay = [int][math]::Pow(2, $attempt)
+      $after = Select-String -Path headers.txt -Pattern '^retry-after:\s*(\d+)' -ErrorAction Ignore | Select-Object -Last 1
+      if ($after) { $delay = [int]$after.Matches[0].Groups[1].Value }
+      Start-Sleep -Seconds ($delay + (Get-Random -Maximum 3))
+    }
+    "HTTP $status"
+    if (Test-Path body.json) { Get-Content body.json -Raw }
+    ```
+  </Tab>
+</Tabs>
 
 The CLI doesn't retry a `429` for you; it exits with code 1. A script that calls it should wait and retry the same way.
 
