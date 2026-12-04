@@ -232,7 +232,7 @@ A `ct_wit_` token works in one workspace and can do what its service account's c
 | Review | Run a review again on the latest commit | `review.reviews.run` | Developer |
 | Optimize | Read the cost overview, savings findings and cost anomalies | `optimize.overview.get`, `optimize.findings.list`, `optimize.findings.get`, `optimize.anomalies.list`, `optimize.anomalies.get` | Viewer |
 | Cyber | Read pentest apps and findings, audited branches and code audit runs | `cyber.apps.list`, `cyber.apps.get`, `cyber.findings.list`, `cyber.findings.get`, `cyber.branches.list`, `cyber.branches.get`, `cyber.branches.findings`, `cyber.audits.get` | Viewer |
-| Cyber | Start a source-only Code Audit of the tag the job runs for. GitHub Actions and GitLab CI only; see [below](#start-a-code-audit-from-ci). | `cyber.audits.create` | Developer |
+| Cyber | Start a source-only Code Audit of the tag the job runs for. GitHub Actions and GitLab CI only; see [Start a Code Audit from CI](/guide/api/ci-code-audits). | `cyber.audits.create` | Developer |
 | Workspace | List agents and connections, and read a connection's status | `workspace.agents.list`, `workspace.connections.list`, `workspace.connections.get` | Viewer |
 | Workspace | Start a connection test | `workspace.connections.test` | Admin |
 | Approvals | List and read pending approval requests | `approvals.requests.list`, `approvals.requests.get` | Viewer |
@@ -248,90 +248,6 @@ Each endpoint page in the [API Reference](/api-reference/token/get) shows the re
 - Read the organization's audit log or credit usage.
 - Create or manage API tokens, service accounts or workload trusts. Those need a person signed in to the app.
 - Reach another workspace. A call to one gets `404` `workspace_not_found`.
-
-### Start a Code Audit from CI
-
-A GitHub Actions or GitLab CI job that runs for a tag can audit that tag's source. CloudThinker resolves the tag to one commit and only reads its source: it never runs the repository's code, never tries to prove an exploit, and never reaches the network. Each audit uses credits.
-
-Before the job runs:
-
-- The trust's service account has the **Developer** or **Admin** role, and the trust allows the `push` event or pipeline source.
-- [Code Audit](/guide/security/code-audit) is turned on, Cyber is on for the workspace, and the workspace's GitHub or GitLab [connection](/guide/connections/overview) reaches the repository. For self-managed GitLab, the connection's instance URL must be the trust's **GitLab URL**.
-- In GitLab, the tag is protected in **Settings → Repository → Protected tags**.
-
-The job sends its own repository path and tag, such as `{"repository": "my-org/my-repo", "tag": "v0.2.0-audit-demo"}`, with an `Idempotency-Key` header. CloudThinker checks both against the job's signed OIDC token and answers `202` with `{"id", "status", "head_sha"}`. The job then polls `cyber.audits.get` with the `id` until `status` is `complete`, `partial` or `failed`.
-
-This workflow runs on tags that start with `v`, such as `v0.2.0-audit-demo`. Set the repository variables `CLOUDTHINKER_URL`, the token URL from **CI setup** without `/api/public/v1/oauth/token`, and `CLOUDTHINKER_WORKSPACE_ID`. The loop exchanges a new JWT shortly before each workload token runs out, and `::add-mask::` hides both in the log:
-
-```yaml .github/workflows/cloudthinker-audit.yml
-name: CloudThinker code audit
-on:
-  push:
-    tags: ["v*"]
-permissions:
-  id-token: write
-  contents: read
-jobs:
-  audit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      CLOUDTHINKER_URL: ${{ vars.CLOUDTHINKER_URL }}
-      WORKSPACE_ID: ${{ vars.CLOUDTHINKER_WORKSPACE_ID }}
-    steps:
-      - name: Start and wait for the audit
-        shell: bash
-        run: |
-          set -euo pipefail
-          audience="urn:cloudthinker:workspace:${WORKSPACE_ID}"
-          token="" token_until=0
-          fresh_token() {
-            if [ "$(date +%s)" -lt "$token_until" ]; then return; fi
-            jwt=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$audience" | jq -r .value)
-            echo "::add-mask::$jwt"
-            issued=$(curl -sSf "$CLOUDTHINKER_URL/api/public/v1/oauth/token" \
-              -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
-              --data-urlencode "assertion=$jwt")
-            token=$(jq -r .access_token <<<"$issued")
-            echo "::add-mask::$token"
-            token_until=$(( $(date +%s) + $(jq -r .expires_in <<<"$issued") - 60 ))
-          }
-          fresh_token
-          body=$(jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$GITHUB_REF_NAME" \
-            '{repository: $repository, tag: $tag}')
-          started=$(curl -sS -X POST "$CLOUDTHINKER_URL/api/public/v1/workspaces/$WORKSPACE_ID/cyber/audits" \
-            -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
-            -H "Idempotency-Key: gh-${GITHUB_RUN_ID}" -d "$body")
-          audit_id=$(jq -er .id <<<"$started") || { echo "$started"; exit 1; }
-          echo "Audit $audit_id pinned to $(jq -r .head_sha <<<"$started")"
-          while true; do
-            sleep 30
-            fresh_token
-            status=$(curl -sSf -H "Authorization: Bearer $token" \
-              "$CLOUDTHINKER_URL/api/public/v1/workspaces/$WORKSPACE_ID/cyber/audits/$audit_id" | jq -r .status)
-            echo "status: $status"
-            case "$status" in
-              complete|partial) exit 0 ;;
-              failed) exit 1 ;;
-            esac
-          done
-```
-
-In GitLab CI, send `$CI_PROJECT_PATH` and `$CI_COMMIT_TAG`, and build the key from `$CI_PIPELINE_ID`. Each `id_tokens` entry is one JWT that exchanges once, so declare one entry for each 15 minutes the job polls. GitLab masks only variables saved in its settings, so never print the token or run `set -x`.
-
-The same key and body return the same audit. A new key returns the audit still running for the tag, or the published `complete` audit of the tag's commit, and queues nothing.
-
-| Error | Fix |
-| --- | --- |
-| `403` `public_code_audit_source_mismatch` | Send the job's own repository path and tag, from a tag push. |
-| `403` `public_code_audit_tag_unprotected` | Protect the GitLab tag, then run the job again. |
-| `403` `public_code_audit_workload_required` | Use the job's `ct_wit_` token, not a workspace API token. |
-| `403` `APP_TURNED_OFF` | Cyber is off for this workspace. A workspace Admin turns it back on in **Apps**. |
-| `403` `MODULE_DISABLED` | Cyber is off for your whole CloudThinker. Ask CloudThinker support, or whoever runs CloudThinker for your company. |
-| `404` `public_code_audit_repository_not_found` | Give the workspace's connection access to the repository. |
-| `404` `cyber_code_audit_disabled` | Code Audit is off for your whole CloudThinker. Ask as for `MODULE_DISABLED`. |
-| `422` `idempotency_key_missing` | Send an `Idempotency-Key` header. |
 
 ## Manage a trust
 
@@ -436,5 +352,8 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
   </Card>
   <Card title="Use CloudThinker in CI/CD" icon="code-branch" href="/guide/api/ci-cd">
     Call CloudThinker from a pipeline.
+  </Card>
+  <Card title="Start a Code Audit from CI" icon="code" href="/guide/api/ci-code-audits">
+    Audit a release tag's source from GitHub Actions or GitLab CI.
   </Card>
 </CardGroup>
