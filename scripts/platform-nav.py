@@ -18,7 +18,7 @@ GROUPS = [
     # commands -> Get started. admin-settings.mdx / workspace-settings.mdx link them in their tables.
     ("Workspace settings", ["guide/workspace-settings", "guide/workspace-users",
                             "guide/workspace-branding", "guide/skills/overview",
-                            "guide/memory", "guide/memory-dreaming", "guide/agents/customize",
+                            "guide/memory", "guide/memory-dreaming", "guide/system-map", "guide/agents/customize",
                             "guide/knowledge", "guide/credentials", "guide/notifications"]),
     # Mirrors the app's Admin Settings rail. Security, identity and audit pages live in the
     # Enterprise tab; chat apps live in Get started. The hub table links all of them.
