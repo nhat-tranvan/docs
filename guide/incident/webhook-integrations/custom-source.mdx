@@ -10,7 +10,7 @@ A custom source connects a system that has no preset in Resolve: an in-house upt
 
 You create an endpoint, send it one real event, then click the fields in that event to tell Resolve which one is the title, severity, and so on. Because you pick from a payload your system really sent, every mapping you save points at a field that exists.
 
-In [Pulse](/guide/pulse/overview), each event is filtered for noise first. What survives is a **signal**, grouped with related signals and routed into an incident when it's actionable.
+In [Signals](/guide/pulse/overview), each event is filtered for noise first. What survives is a **signal**, grouped with related signals and routed into an incident when it's actionable.
 
 <Note>
 A custom source isn't the same as a conversation webhook. A custom source feeds Pulse and opens incidents. If you want an event to start a chat with CloudThinker instead, use [webhooks](/guide/webhooks/overview).
@@ -84,22 +84,46 @@ Open **Resolve → Triggers & Outcomes → Custom source**, find the source unde
 
 A new custom source expects `Authorization: Bearer <secret>`, with the **Secret Key** after `Bearer`. It doesn't accept `x-api-key` until you change the method (see [Authentication options](#authentication-options)). Here's a complete example:
 
-```bash
-curl -X POST "<your-webhook-url>" \
-  -H "Authorization: Bearer <your-secret-key>" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "event": {
-      "data": {
-        "title": "Checkout latency above 2s",
-        "priority": "critical",
-        "service": "checkout-api",
-        "host": "web-03",
-        "summary": "p95 latency 2.4s for 5 minutes"
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -X POST "<your-webhook-url>" \
+      -H "Authorization: Bearer <your-secret-key>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "event": {
+          "data": {
+            "title": "Checkout latency above 2s",
+            "priority": "critical",
+            "service": "checkout-api",
+            "host": "web-03",
+            "summary": "p95 latency 2.4s for 5 minutes"
+          }
+        }
+      }'
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    @'
+    {
+      "event": {
+        "data": {
+          "title": "Checkout latency above 2s",
+          "priority": "critical",
+          "service": "checkout-api",
+          "host": "web-03",
+          "summary": "p95 latency 2.4s for 5 minutes"
+        }
       }
     }
-  }'
-```
+    '@ | curl.exe -X POST "<your-webhook-url>" `
+      -H "Authorization: Bearer <your-secret-key>" `
+      -H "Content-Type: application/json" `
+      --data-binary "@-"
+    ```
+  </Tab>
+</Tabs>
 
 Mapped to this payload, the fields look like this:
 
@@ -146,7 +170,7 @@ Each source allows 1,000 requests per hour by default. Change it in the edit vie
 <Warning>
 Events over the hourly limit still get a `2xx`, then are dropped before Pulse, whatever their severity. The sender sees no error, and no Resolve screen lists the dropped events. Raise the limit before a planned burst.
 
-To check for drops after a burst, set the **Resolve → Pulse** time window to **Last 1 hour** and read the **raw events** count in the header. Compare it with what your sender reports sending in the same hour. Raw events counts every source in the workspace, so a lower number means events were dropped.
+To check for drops after a burst, set the **Resolve → Signals** time window to **Last 1 hour** and read the **Events in** count in the header. Compare it with what your sender reports sending in the same hour. **Events in** counts every source in the workspace, so a lower number means events were dropped.
 </Warning>
 
 ## Rules for payloads and paths
@@ -162,9 +186,9 @@ To check for drops after a burst, set the **Resolve → Pulse** time window to *
 
 ## Verify the whole path
 
-A successful HTTP response only proves delivery. Open **Resolve → Pulse**: the signal should appear within a few seconds. Confirm its title and severity. If **Auto-investigate** is on, the severity clears its minimum, and triage opens an incident, it shows **AI is handling** on **Resolve → Investigation**. See [What starts an investigation](/guide/incident/settings#what-starts-an-investigation).
+A successful HTTP response only proves delivery. Open **Resolve → Signals**: the signal should appear within a few seconds. Confirm its title and severity. If **Auto-investigate** is on, the severity clears its minimum, and triage opens an incident, it shows **AI is handling** on **Resolve → Issues**. See [What starts an investigation](/guide/incident/settings#what-starts-an-investigation).
 
-A test event is treated like a real one, so with **Auto-investigate** on it can start a real investigation. To test delivery only, turn **Auto-investigate** off in the edit view first, and back on after. Avoid pausing **On duty** for this: it affects every source in the workspace.
+A test event is treated like a real one, so with **Auto-investigate** on it can start a real investigation. To test delivery only, turn **Auto-investigate** off in the edit view first, and back on after. Avoid turning off **AI auto-investigate** for this: it affects every source in the workspace.
 
 ## Rotate or replace credentials
 
@@ -190,15 +214,33 @@ If a short gap is fine, regenerate and update every sender right after.
 
 To send a signed event, set **Auth Method** to **HMAC Signature** in the edit view and save. Then put the signing secret (your **Provider signing secret**, or the secret from **Regenerate credentials**) in `SECRET` and sign the exact bytes you send. The example uses the default header name:
 
-```bash
-read -rs SECRET   # paste the signing secret, then press Enter
-BODY='{"title":"Checkout latency above 2s","severity":"high"}'
-SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
-curl -X POST "<your-webhook-url>" \
-  -H "X-Webhook-Signature: sha256=$SIG" \
-  -H "Content-Type: application/json" \
-  --data-raw "$BODY"
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    read -rs SECRET   # paste the signing secret, then press Enter
+    BODY='{"title":"Checkout latency above 2s","severity":"high"}'
+    SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -hex | sed 's/^.* //')
+    curl -X POST "<your-webhook-url>" \
+      -H "X-Webhook-Signature: sha256=$SIG" \
+      -H "Content-Type: application/json" \
+      --data-raw "$BODY"
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $secure = Read-Host -AsSecureString "Signing secret"   # paste it, then press Enter
+    $secret = [Net.NetworkCredential]::new("", $secure).Password
+    $body = '{"title":"Checkout latency above 2s","severity":"high"}'
+    $hmac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($secret))
+    $sig = [BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body))).Replace("-", "").ToLower()
+    [IO.File]::WriteAllText((Join-Path $PWD "body.json"), $body)   # exact bytes, no newline
+    curl.exe -X POST "<your-webhook-url>" `
+      -H "X-Webhook-Signature: sha256=$sig" `
+      -H "Content-Type: application/json" `
+      --data-binary "@body.json"
+    ```
+  </Tab>
+</Tabs>
 
 ## Troubleshooting
 

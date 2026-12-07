@@ -4,37 +4,74 @@ description: "See how Approval mode, Rules and the token's scopes decide what an
 icon: shield-check
 ---
 
-An agent run started from the API, the CLI or the [Claude Connector](/guide/mcp/overview) follows the same [Approval mode](/guide/approvals/approval-mode) as a chat in the app. Three things limit it: the token's scopes, the owner's workspace role, and the approval mode that applies to the run.
+An agent run started from the API, the CLI or the [Claude Connector](/guide/mcp/overview) follows the same [Approval mode](/guide/approvals/approval-mode) as a chat in the app. Three things limit it: the token's scopes, the service account's workspace role, and the approval mode that applies to the run.
 
 ## Start a run and get its answer
 
-A chat run asks CloudThinker a question with the token owner's rights and spends credits. The token needs `chat:runs:write`. The `POST` returns `201` at once, usually with `status: pending`; poll the run until it reaches a final status.
+A chat run asks CloudThinker a question with the token's rights and spends credits. The token needs `chat:runs:write`. The `POST` returns `201` at once, usually with `status: pending`; poll the run until it reaches a final status.
 
-```bash
-API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
-created=$(curl -sS --fail-with-body -X POST "$API/chat/runs" \
-  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-  -H "Content-Type: application/json" \
-  -H "Idempotency-Key: $(uuidgen)" \
-  -d '{"prompt": "Summarize the open critical incidents"}') || { echo "$created" >&2; exit 1; }
-run_id=$(jq -er '.id' <<<"$created") || exit 1
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
+    created=$(curl -sS --fail-with-body -X POST "$API/chat/runs" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: $(uuidgen)" \
+      -d '{"prompt": "Summarize the open critical incidents"}') || { echo "$created" >&2; exit 1; }
+    run_id=$(jq -er '.id' <<<"$created") || exit 1
 
-asked=""
-deadline=$((SECONDS + 1800))   # give up after 30 minutes
-while :; do
-  run=$(curl -sS --fail-with-body "$API/chat/runs/$run_id" \
-    -H "Authorization: Bearer $CLOUDTHINKER_TOKEN") || { echo "$run" >&2; exit 1; }
-  status=$(jq -r '.status' <<<"$run")
-  case "$status" in
-    succeeded|failed|cancelled) break ;;
-    required_approval) [ -n "$asked" ] || echo "Approve in the app: $(jq -r '.url // "see Approvals"' <<<"$run")"; asked=1 ;;
-  esac
-  [ "$SECONDS" -lt "$deadline" ] || { echo "Still $status after 30 minutes" >&2; exit 1; }
-  sleep 5
-done
-echo "$run"
-[ "$status" = succeeded ]
-```
+    asked=""
+    deadline=$((SECONDS + 1800))   # give up after 30 minutes
+    while :; do
+      run=$(curl -sS --fail-with-body "$API/chat/runs/$run_id" \
+        -H "Authorization: Bearer $CLOUDTHINKER_TOKEN") || { echo "$run" >&2; exit 1; }
+      status=$(jq -r '.status' <<<"$run")
+      case "$status" in
+        succeeded|failed|cancelled) break ;;
+        required_approval) [ -n "$asked" ] || echo "Approve in the app: $(jq -r '.url // "see Approvals"' <<<"$run")"; asked=1 ;;
+      esac
+      [ "$SECONDS" -lt "$deadline" ] || { echo "Still $status after 30 minutes" >&2; exit 1; }
+      sleep 5
+    done
+    echo "$run"
+    [ "$status" = succeeded ]
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $api = "https://app.cloudthinker.io/api/public/v1/workspaces/$env:WORKSPACE_ID"
+    $created = '{"prompt": "Summarize the open critical incidents"}' |
+      curl.exe -sS --fail-with-body -X POST "$api/chat/runs" `
+        -H "Authorization: Bearer $env:CLOUDTHINKER_TOKEN" `
+        -H "Content-Type: application/json" `
+        -H "Idempotency-Key: $([guid]::NewGuid())" `
+        --data-binary "@-"
+    if ($LASTEXITCODE -ne 0) { throw "$created" }
+    $runId = ($created | ConvertFrom-Json).id
+    if (-not $runId) { throw "No run ID: $created" }
+
+    $asked = $false
+    $deadline = (Get-Date).AddMinutes(30)   # give up after 30 minutes
+    while ($true) {
+      $run = curl.exe -sS --fail-with-body "$api/chat/runs/$runId" `
+        -H "Authorization: Bearer $env:CLOUDTHINKER_TOKEN"
+      if ($LASTEXITCODE -ne 0) { throw "$run" }
+      $state = $run | ConvertFrom-Json
+      if ($state.status -in "succeeded", "failed", "cancelled") { break }
+      if ($state.status -eq "required_approval" -and -not $asked) {
+        $url = if ($state.url) { $state.url } else { "see Approvals" }
+        Write-Host "Approve in the app: $url"
+        $asked = $true
+      }
+      if ((Get-Date) -ge $deadline) { throw "Still $($state.status) after 30 minutes" }
+      Start-Sleep -Seconds 5
+    }
+    $run
+    if ($state.status -ne "succeeded") { throw "Run $($state.status)" }
+    ```
+  </Tab>
+</Tabs>
 
 ```json
 {
@@ -68,7 +105,7 @@ To continue the conversation, send its `conversation_id` in the next `POST`. See
 | Limit | Effect |
 | --- | --- |
 | The token's scopes | The agent can only use CloudThinker actions the token's scopes allow. If it tries one they don't allow, it says "The API token for this run does not allow …; it needs one of these scopes: …" and carries on without it. |
-| The owner's workspace role | The run never does more than the token's owner could do in the app |
+| The service account's role | The run never does more than the token's service account could do in the app |
 | Approval mode and Rules | Decide whether each write runs at once, waits for a person, or is refused |
 
 ## Which approval mode applies
@@ -76,22 +113,24 @@ To continue the conversation, send its `conversation_id` in the next `POST`. See
 These runs are chat runs, so they use the **Chat** run type. The mode comes from the first of these that is set:
 
 1. The mode picked for that conversation
-2. The **Chat** run type override, under **Approvals → Approval mode → Run types**
+2. The **Chat** run type override, in **When no Rule matches** on **Settings → Workspace → Autonomy → Rules**
 3. The workspace mode
 
 New workspaces start on **Auto · Rules + AI · Ask me**. Under Auto, each write goes through your Rules, then AI judgment, and if neither allows it, it waits for a person (**Ask me**) or is refused (**Refuse**). See [Approval mode](/guide/approvals/approval-mode#the-two-modes) for every choice.
 
-Rules decide only when Rule enforcement is on for your workspace. It's off by default: while the **Rules** step on **Approvals** says **In preview**, Rules only record what they would decide, and the Approval mode alone decides each write. See [Rules troubleshooting](/guide/approvals/rules#troubleshooting).
-
 <Warning>
-Under Auto, a write that a Rule or AI judgment allows runs with no person in the loop, recorded as the token's owner. Once Rule enforcement is on for your workspace, pick **Auto · Rules · Refuse** for unattended pipelines, on the conversation or the Chat run type, and accept **Allow** Rules only for the writes the job needs. While Rules are in preview, no Rule allows anything, so every write under that setting is refused.
+Under Auto, a write that a Rule or AI judgment allows runs with no person in the loop, recorded as the token's service account. Pick **Auto · Rules · Refuse** for unattended pipelines, on the conversation or the Chat run type, and accept **Allow** Rules only for the writes the job needs.
 </Warning>
 
 ## When a run pauses
 
 A run waiting for a person has status `required_approval`. Its `url` opens the conversation in the browser, where an [approver](/guide/approvals/approvers) decides. `cloudthinker chat` exits with code 5.
 
-A token with `approvals:requests:read` can list pending requests from the API, but no token can answer them: approving or rejecting always happens in the app, by a person. This keeps a leaked token from approving its own writes.
+A token with `approvals:requests:read` can list the pending requests. To answer one, call `POST /v1/workspaces/{workspace_id}/approvals/requests/{request_id}/decision` with your own sign-in, as an OAuth token from `cloudthinker login`. The body is `{"decision": "approve"}`, or `{"decision": "deny", "reason": "..."}`, because a deny needs a reason. You answer as yourself, with your own rights.
+
+- Service account and MCP tokens are refused, so an unattended pipeline can't approve its own writes.
+- You can't answer a request you started.
+- Only pending requests can be answered. After a Chat request is answered, the conversation resumes, so its status can still read `pending` for a moment.
 
 The polling example above keeps waiting through a pause and prints the approval link once. A script that can't wait, such as a CI job, can stop at `required_approval` and report the `url` instead; the run still continues after a person decides.
 

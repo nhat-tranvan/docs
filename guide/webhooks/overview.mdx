@@ -7,7 +7,7 @@ icon: webhook
 A webhook is a URL that CloudThinker issues for you. Another system sends an HTTPS POST with a JSON body to that URL, and CloudThinker either runs an [Automation](/guide/automation/automations) or turns the request into an alert in [Resolve](/guide/incident/overview).
 
 <Note>
-Webhooks here are inbound only. CloudThinker doesn't POST events out to your endpoints. To send results outward, use [notifications](/guide/notifications), [Slack](/guide/slack-integration) or [Microsoft Teams](/guide/teams-integration).
+Webhooks on this page are inbound. To have CloudThinker POST signed events to your own HTTPS endpoint, create an event endpoint with the [Public API](/guide/api/overview): `POST /v1/workspaces/{workspace_id}/events/endpoints`, scope `events:endpoints:write`. You pick from `incident.opened`, `investigation.completed`, `fix.proposed`, `approval.requested`, and `run.finished`. Each delivery carries `CloudThinker-Signature: t=<unix>,v1=<hex>`, an HMAC-SHA256 of `<t>.<body>` keyed by the endpoint's `whsec_` secret. The API also lists deliveries, sends a test `ping`, retries a delivery, and rotates the secret, keeping the old one valid for 24 hours. To send results to people, use [notifications](/guide/notifications), [Slack](/guide/slack-integration) or [Microsoft Teams](/guide/teams-integration).
 </Note>
 
 ## Pick the kind of webhook
@@ -93,24 +93,54 @@ HMAC Signature and API Key apply to Resolve webhooks only. You set both header n
 
 **Resolve webhook, HMAC Signature.** If you sign requests yourself, sign the raw body with HMAC-SHA256 and send the digest as `sha256=<hex>` in the header you set (the default here):
 
-```bash
-BODY='{"title": "High CPU on web-server-01", "alert_type": "critical"}'
-SIGNATURE="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | awk '{print $2}')"
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    BODY='{"title": "High CPU on web-server-01", "alert_type": "critical"}'
+    SIGNATURE="sha256=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -hex | awk '{print $2}')"
 
-curl -X POST "$WEBHOOK_URL" \
-  -H "Content-Type: application/json" \
-  -H "X-Webhook-Signature: $SIGNATURE" \
-  -d "$BODY"
-```
+    curl -X POST "$WEBHOOK_URL" \
+      -H "Content-Type: application/json" \
+      -H "X-Webhook-Signature: $SIGNATURE" \
+      -d "$BODY"
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $body = '{"title": "High CPU on web-server-01", "alert_type": "critical"}'
+    $hmac = [Security.Cryptography.HMACSHA256]::new([Text.Encoding]::UTF8.GetBytes($env:WEBHOOK_SECRET))
+    $signature = "sha256=" + [BitConverter]::ToString($hmac.ComputeHash([Text.Encoding]::UTF8.GetBytes($body))).Replace("-", "").ToLower()
+    [IO.File]::WriteAllText((Join-Path $PWD "body.json"), $body)   # exact bytes, no newline
+
+    curl.exe -X POST "$env:WEBHOOK_URL" `
+      -H "Content-Type: application/json" `
+      -H "X-Webhook-Signature: $signature" `
+      --data-binary "@body.json"
+    ```
+  </Tab>
+</Tabs>
 
 **Resolve webhook, API Key.** Send the key in the header you set (the default here):
 
-```bash
-curl -X POST "$WEBHOOK_URL" \
-  -H "Content-Type: application/json" \
-  -H "X-Api-Key: $WEBHOOK_SECRET" \
-  -d '{"title": "High CPU on web-server-01"}'
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -X POST "$WEBHOOK_URL" \
+      -H "Content-Type: application/json" \
+      -H "X-Api-Key: $WEBHOOK_SECRET" \
+      -d '{"title": "High CPU on web-server-01"}'
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    '{"title": "High CPU on web-server-01"}' |
+      curl.exe -X POST "$env:WEBHOOK_URL" `
+        -H "Content-Type: application/json" `
+        -H "X-Api-Key: $env:WEBHOOK_SECRET" `
+        --data-binary "@-"
+    ```
+  </Tab>
+</Tabs>
 
 ## What to send
 
@@ -196,19 +226,32 @@ Errors use the body `{"detail": "..."}`.
 
 Use the **Test command** from the Automation dialog, or the **Integration Examples** from the Resolve dialog. A minimal Bearer request looks like this:
 
-```bash
-curl -X POST "$WEBHOOK_URL" \
-  -H "Authorization: Bearer $WEBHOOK_SECRET" \
-  -H "Content-Type: application/json" \
-  -d '{"message": "hello"}'
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -X POST "$WEBHOOK_URL" \
+      -H "Authorization: Bearer $WEBHOOK_SECRET" \
+      -H "Content-Type: application/json" \
+      -d '{"message": "hello"}'
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    '{"message": "hello"}' |
+      curl.exe -X POST "$env:WEBHOOK_URL" `
+        -H "Authorization: Bearer $env:WEBHOOK_SECRET" `
+        -H "Content-Type: application/json" `
+        --data-binary "@-"
+    ```
+  </Tab>
+</Tabs>
 
 **Expected result:** CloudThinker answers `200` with `{"success": true, "request_id": "req_..."}`. That only proves delivery, so check the result too.
 
 | Kind | Where to check | What you should see |
 |---|---|---|
 | Automation trigger | The trigger card's delivery list, and the **Runs** tab on the **Automations** page | A delivery marked **Accepted** then **Processed**, and a run labeled **Webhook** |
-| Resolve webhook | **Resolve → Pulse**, then **Resolve → Investigation** | A signal with the title you mapped. If Pulse groups it into a cluster that holds an actionable signal, an incident. See [How Pulse works](/guide/pulse/overview#how-it-works). |
+| Resolve webhook | **Resolve → Signals**, then **Resolve → Issues** | A signal with the title you mapped. If Pulse groups it into a cluster that holds an actionable signal, an incident. See [How Pulse works](/guide/pulse/overview#how-it-works). |
 
 For a Resolve webhook, send one normal alert and one critical alert, so you know both severity mappings work.
 
@@ -251,10 +294,10 @@ After 10 failed runs in a row, CloudThinker turns the Automation off and sends t
     Check the delivery on the trigger card. **Rate limited** means the sender is too fast. **Failed** shows the error text. Also check that the Automation's switch is on, and look for a **Pending** run waiting behind a busy one. A **Processed** call with no run was held while a run was going, then replaced by a newer call or dropped after 30 minutes; the trigger card's note says why the last call started no run. See [Rate limits and busy runs](#rate-limits-and-busy-runs).
   </Accordion>
   <Accordion title="200 response but nothing in Resolve">
-    Pulse may have suppressed the alert as noise, or the time window hides it. Widen the window on **Resolve → Pulse**. If the signal is there with an empty title or wrong severity, fix the path in **Field Mapping** or add the missing value to **Severity Mapping**.
+    Pulse may have suppressed the alert as noise, or the time window hides it. Widen the window on **Resolve → Signals**. If the signal is there with an empty title or wrong severity, fix the path in **Field Mapping** or add the missing value to **Severity Mapping**.
   </Accordion>
   <Accordion title="An incident opened but no RCA started">
-    **Auto-investigate** is off, the alert is below **Only from a minimum severity** (set in the webhook's **Advanced** step), or **On duty** on **Resolve → Investigation** shows **Paused**. Check all three, or start the investigation by hand.
+    **Auto-investigate** is off, the alert is below **Only from a minimum severity** (set in the webhook's **Advanced** step), or Resolve's **AI auto-investigate** switch is off. Check all three, or start the investigation by hand.
   </Accordion>
 </AccordionGroup>
 

@@ -1,217 +1,201 @@
 ---
 title: Runbooks
-description: "インシデント発生時にAIエージェントが修復手順を検索・実行できるよう、チームのオペレーショナルランブックを接続します"
+description: "Confluence、GitHub、GitLab、または Markdown のアップロードからチームの修正手順を Resolve に渡し、それに伴うすべての変更を承認します。"
 icon: book-open
 ---
 
-本番環境でインシデントが発生すると、チームにはランブック—ポッドの再起動、データベースフェイルオーバー、スケーリング操作といった一般的な障害に対するステップバイステップの手順—があります。問題は、深夜3時に適切なランブックを見つけ、プレッシャーの中で正確に実行することです。
+import ApprovalDefault from '/snippets/approval-default.mdx';
 
-CloudThinker Runbooksはそのギャップを解消します。[RCA調査](/ja/guide/incident/root-cause-analysis)中、AIエージェントが接続されたランブックソースを自動検索し、関連する手順を見つけて修復コマンドを実行します—破壊的な操作には人間の関与を保つポリシー駆動の承認コントロールが付随します。
+**Runbook** とは、「checkout の Pod を再起動する」「データベースをフェイルオーバーする」など、既知の問題を修正するための文書化された手順です。Runbook を Resolve に接続すると、CloudThinker は根本原因分析 (RCA) の間にそれを読み込み、その場で修正を考え出す代わりに、該当する修正を提案します。
 
-<Frame>
-  <img src="/images/incidents/runbooks/02-runbook-sources-dashboard.jpg" alt="手動アップロードとGitHub接続ソース、有効/無効トグルを備えたRunbook Sourcesダッシュボード" />
-</Frame>
-<p style={{textAlign: 'center', fontSize: '0.9em', color: '#666', marginTop: '8px'}}>手動アップロードと接続リポジトリを持つRunbook Sourcesダッシュボード</p>
+## 仕組み
 
----
+1. **Runbook ソース** を追加します。Confluence のスペース、GitHub または GitLab のリポジトリ、またはアップロードした Markdown ファイルです。
+2. [根本原因分析](/ja/guide/incident/root-cause-analysis) の間に、CloudThinker は有効なソースから、見つけた問題に合う手順を検索します。
+3. Runbook は参考資料であり、許可ではありません。CloudThinker が Runbook から実行する各コマンドは、他のエージェントのコマンドと同じく、ワークスペースの [Approvals](/guide/approvals/overview) を通ります。人の判断が必要な場合、実行は待機し、インシデントは **Resolve → Issues** の **Approval needed** フィルターに一致します。
 
-## ランブックの仕組み
+<ApprovalDefault />
+
+`kubectl get pods` のような読み取り専用のコマンドも、`kubectl rollout restart` のようにインフラを変更するコマンドも、Runbook から来たかどうかに関係なく同じ方法で判定されます。
+
+## CloudThinker が Runbook を見つける方法
+
+CloudThinker は、見つけた問題の説明を使って、有効な各ソースを検索します。
+
+| ソース | 検索方法 |
+|---|---|
+| **Confluence** | 設定したスペースとラベル内のページを全文検索します。CloudThinker は、影響を受けたサービスに言及しているページを先に確認します。 |
+| **GitHub**、**GitLab** | ブランチ上で **Path Prefix** の下にあり **File Patterns** に一致するファイルを一覧表示して読み込み、それぞれの関連性を判断します。影響を受けたサービスに言及しているファイルが先になります。 |
+| **Upload** | 選ぶ際に、各アップロードの最初の 200 文字を参照します |
+
+CloudThinker は有効なすべてのソースから候補を集め、修正を計画する前に最も一致するものを読み込みます。
+
+そのため、Runbook はアラートの文面に合わせて書いてください。タイトルと最初の数行に症状とサービス名を入れます。たとえば `# Procedure 7` ではなく `# checkout-api pods in CrashLoopBackOff` とします。アップロードの場合、CloudThinker が選ぶ際に参照するのはほぼ最初の数行だけです。1 ページまたは 1 ファイルにつき 1 つの手順にしてください。
+
+## コマンドが実行される場所
+
+Runbook のコマンドは他のエージェントのコマンドと同じく、対象システムの [connection](/ja/guide/connections/overview) を通じて、その接続の認証情報と権限で実行されます。範囲は認証情報で決まります。読み取り専用の認証情報では、Runbook に何が書かれていても書き込みはできず、**Allow writes** がオフの接続も書き込みを拒否します。すべての書き込みは [Approvals](/guide/approvals/overview#how-a-write-is-decided) も通ります。コマンドが実行されるマシンについては [エージェントが実行される場所](/ja/guide/security/overview#エージェントが実行される場所) を参照してください。
+
+## 前提条件
+
+- ソースを追加、編集、オン・オフの切り替え、公開、削除するには、ワークスペースの **Admin** ロールが必要です。Developer と Viewer はソースと **Execution history** を閲覧できますが、変更はサーバーに拒否されます。[Roles](/guide/security/roles) を参照してください。
+- Runbook のコマンドの承認者は、Admin ロールではなく Approvals の設定に従います。[approvers](/guide/approvals/approvers) を参照してください。
+- Confluence、GitHub、GitLab の場合: Runbook を読み取れる、動作中の接続が必要です。接続がないとソースのフォームを保存できません。
+  - Confluence: [Atlassian 接続](/ja/guide/connections/atlassian#必要な権限) を認可したアカウントがそのスペースを開けること。
+  - GitHub: CloudThinker アプリが [リポジトリにインストールされている](/guide/connections/github#required-permissions) こと。
+  - GitLab: サインインしたユーザーまたはアクセストークンがプロジェクトを読み取れること。[GitLab の権限](/guide/connections/gitlab#required-permissions) を参照してください。
+- アップロードの場合: コマンドをフェンス付きコードブロックに入れた、各 512 KB までの `.md` ファイルの手順。
+
+## ソースの種類を選ぶ
+
+| ソースの種類 | 最適な場合 | 絞り込める項目 |
+|---|---|---|
+| **Confluence** | Runbook が Wiki のスペースにある場合。 | **Confluence Space Key** (空の場合はすべてのスペースを検索) と **Labels** |
+| **GitHub** | Runbook がリポジトリ内のファイルである場合。 | **Repository**、**Branch**、**Path Prefix**、**File Patterns** |
+| **GitLab** | GitHub と同じで、GitLab 上にある場合。 | **Repository**、**Branch**、**Path Prefix**、**File Patterns** |
+| **Upload a runbook** | 手順が少なく、それを置く Wiki やリポジトリがない場合。 | 絞り込む項目はありません。CloudThinker がファイルをワークスペースに保存します |
+
+接続したソースは元のシステムに残ります。CloudThinker は RCA の時点でそれを読み込むため、Confluence での編集や Git でマージされた変更は、再同期なしで次の調査に反映されます。
+
+ソースを追加する前に、その手順の置き場所として Runbook ソースが適切か確認してください。[Teach CloudThinker](/guide/teach-cloudthinker) では、Runbook ソースと CloudThinker に教える他の方法を比較しています。
+
+## Confluence、GitHub、GitLab のソースを接続する
 
 <Steps>
-  <Step title="ソースを接続する">
-    既存のランブックリポジトリ（Confluence、GitHub、GitLab）をリンクするか、Markdownファイルを直接アップロードします。
+  <Step title="Runbooks を開く">
+    サイドバーで **Resolve → Runbooks** (**Configuration** の下) を開きます。同じページは **Settings → Workspace → Autonomy → Runbooks** にもあります。ページには **Runbook sources** と **Execution history** の 2 つのタブがあります。まだソースがない場合、ページには **No runbooks yet** と表示され、各ソースの種類が一覧表示されます。接続済みのものには接続名が、未接続のものには **Connect first** が表示されます。
   </Step>
-  <Step title="RCA中のエージェント検索">
-    インシデントが[Root Cause Analysis](/ja/guide/incident/root-cause-analysis)をトリガーすると、AIエージェントはインシデントのコンテキストと影響を受けたサービスに基づき、接続されたソースから関連ランブックを検索します。
+  <Step title="ソースを追加する">
+    **Add source** (または空の状態に表示されるソースの種類) をクリックします。**Add Runbook Source** で **Source Name** (たとえば `SRE Runbooks`) を入力し、**Source Type** を選び、接続を選択します。そのプラットフォームの接続が 1 つだけの場合は、自動で選択されます。
   </Step>
-  <Step title="ポリシー評価">
-    コマンドを実行する前に、ワークスペースの[承認ポリシー](/guide/approvals/overview)に照らして評価します。ポリシーに応じて、コマンドは自動実行・承認待ちキュー・ブロックのいずれかになります。
-  </Step>
-  <Step title="承認付き実行">
-    承認が必要なコマンドについては、メール・Slack・アプリ内通知でお知らせします。任意のチャンネルから直接承認または拒否できます。承認されたコマンドはただちに実行されます。
+  <Step title="CloudThinker の検索範囲を絞り込む">
+    Confluence の場合は、`SRE` などの **Confluence Space Key** と、必要に応じて **Labels** を設定します。GitHub または GitLab の場合は **Repository** を選びます。**Branch** の初期値はリポジトリの既定ブランチ、**File Patterns** の初期値は `*.md` です。そのフォルダーだけを検索するには、`docs/runbooks` などの **Path Prefix** を追加します。**Add Source** をクリックします。
   </Step>
 </Steps>
 
----
+**成功時の状態:** ソースが種類と範囲 (たとえば `GitHub · acme/runbooks · docs/runbooks`) とともに一覧に表示され、トグルがオンになっています。`main` 以外のブランチは、その行に追加で表示されます。
 
-## ランブックソースの接続
+フォームの注記には、ソースのコマンドはワークスペースの承認設定に従うと表示されます。コマンドごとに設定する項目はありません。CloudThinker が手順を読み、実行する各コマンドは Approvals が判定します。
 
-**Resolve > Runbooks** に移動してソースを管理します。CloudThinkerは4種類のソースタイプをサポートしており、それぞれ異なるワークフローに対応しています。
+## Markdown の Runbook をアップロードする
 
-<Frame>
-  <img src="/images/incidents/runbooks/01-add-runbook-source-dialog.jpg" alt="ソース名、タイプ選択、Confluence設定フィールドを持つランブックソース追加ダイアログ" />
-</Frame>
-<p style={{textAlign: 'center', fontSize: '0.9em', color: '#666', marginTop: '8px'}}>Confluence設定を使った新しいランブックソースの追加</p>
+<Steps>
+  <Step title="アップロードのダイアログを開く">
+    **Resolve → Runbooks** で **Upload runbook** (または空の状態では **Upload a runbook**) をクリックします。
+  </Step>
+  <Step title="ファイルを追加する">
+    `.md` ファイルを最大 20 個までドラッグします。各ファイルにはファイル名から取った **Runbook name** が付き、アップロード前に編集できます。
+  </Step>
+  <Step title="アップロードする">
+    **Upload** をクリックします。ボタンにはファイル数が表示されます (たとえば **Upload 3 Runbooks**)。各ファイルには進行状況が表示され、保存されるとチェックマークが、拒否された場合はエラーメッセージが表示されます。
+  </Step>
+</Steps>
 
-### Confluence
+**成功時の状態:** 各ファイルが個別のソースとして一覧に表示され、すぐに公開され検索可能になります。アップロードが下書きとして作成されることはありません。行の本のアイコン (**View content**) をクリックすると読み取り専用のプレビューが開き、内容を `.md` ファイルとして保存する **Download** ボタンがあります。
 
-ConfluenceナレッジベースをAIエージェントに接続し、オペレーション手順のウィキページを検索できるようにします。
+次のように書かれた Runbook は、CloudThinker に明確で分かれた手順を渡します。
 
-**セットアップ:**
-1. Runbooksページで **Add Source** をクリック
-2. 名前を入力（例：「SRE Runbooks」）
-3. ソースタイプとして **Confluence** を選択
-4. Atlassianの接続を選択（[Connections > Atlassian](/ja/guide/connections/atlassian) で設定）
-5. オプションで特定の **Space Key**（例：`SRE`）に検索範囲を限定
-6. **Labels** を追加してページをフィルタリング（例：`runbook`、`incident-response`）
-7. **Add Source** をクリック
+````md
+# Checkout pods in CrashLoopBackOff
 
-**エージェントの検索方法：** RCA中、エージェントはConfluenceのCQLクエリ言語を使用し、設定済みのスペースおよびラベルフィルタ内でインシデントのコンテキストに一致するページを検索します。
+## Check
+```bash
+kubectl get pods -n checkout
+kubectl logs deploy/checkout-api -n checkout --tail=200
+```
 
-### GitHub
+## Fix
+```bash
+kubectl rollout restart deploy/checkout-api -n checkout
+```
+````
 
-GitHubリポジトリにあるランブックのMarkdownファイルをエージェントに指定します。
+Approvals が許可していれば、CloudThinker は RCA の間に 2 つの読み取り専用コマンドを実行できます。`kubectl rollout restart` は何かを変更するため、他のエージェントの書き込みと同じく Approvals を通り、接続の認証情報と **Allow writes** の設定も通ります ([コマンドが実行される場所](#コマンドが実行される場所) を参照)。すべての Runbook の変更で人を待たせるには、**Manual** の [Approval mode](/guide/approvals/overview) を選ぶか、自分で承認したいコマンドに [Rule](/guide/approvals/rules) を追加します。
 
-**セットアップ:**
-1. **Add Source** をクリック
-2. ソースタイプとして **GitHub** を選択
-3. GitHubの接続を選択（[Connections](/ja/guide/connections/overview) で設定）
-4. ランブックを含む **repository** を選択
-5. **branch** を設定（デフォルトは `main`）
-6. オプションで **path prefix** を設定して検索範囲を制限（例：`docs/runbooks/`）
-7. **file patterns** を設定してマッチするファイルを指定（デフォルトは `*.md`）
-8. **Add Source** をクリック
+アップロードした Runbook を変更するには、そのソースを削除して新しいバージョンをアップロードします。アップロードをその場で編集する方法はありません。古い **Execution history** の行には Runbook のタイトルが残りますが、削除されたソースとの関連付けはなくなります。
 
-**エージェントの検索方法：** エージェントはGitHub APIを使用してパスとパターンフィルタに一致するファイルを一覧・読み込みし、現在のインシデントとの関連性を分析します。
+## Runbook のコマンドを承認する
 
-### GitLab
+インシデント中に CloudThinker が人の判断を必要とするコマンドを実行しようとすると、インシデントは承認を待ち、**Resolve → Issues** の **Approval needed** フィルターに一致します。
 
-GitHubと同じワークフローで、GitHubの代わりにGitLabの接続を使用します。
+<Steps>
+  <Step title="会話を開く">
+    インシデントで **More actions** を開き、**Open AI Conversation** をクリックします。
+  </Step>
+  <Step title="判断する">
+    承認カードで提案されたコマンドを読み、**Approve** または **Decline** をクリックします。承認すると実行が続行されます。拒否するとそのアクションは停止します。今回承認したうえで、似たコマンドで今後確認されないようにするには、**Approve and draft rule** をクリックします。CloudThinker が会話内に [Rule](/guide/approvals/rules) の下書きを作成するので、内容を確認して受け入れます。カードにはコマンドを編集する欄はありません。別のことを実行させたい場合は、拒否してから会話で希望を伝えてください。
+  </Step>
+</Steps>
 
-**セットアップ:**
-1. **Add Source** をクリック
-2. ソースタイプとして **GitLab** を選択
-3. GitLabの接続を選択
-4. **repository**・**branch**・**path prefix**・**file patterns** を選択
-5. **Add Source** をクリック
+**成功時の状態:** インシデントが **Approval needed** に一致しなくなり、会話にコマンドの結果が表示されます。
 
-**エージェントの検索方法：** エージェントはGitLab APIを使用してリポジトリから一致するファイルを検索・取得します。
+誰かが判断するまで、実行はそのステップで待機します。承認できる人はワークスペースの承認設定に従います。[approvers](/guide/approvals/approvers) を参照してください。承認できない場合、カードには **Waiting for an approver.** と表示され、**Decline** だけが選べます。会話を開始した人には **Notify approvers** ボタンも表示されます。承認リクエストをメールやチャットで受け取るには、[Notifications](/ja/guide/notifications) で **Agent approvals** をオンにします。
 
-### 手動アップロード
+## 以前の Runbook アクションを確認する
 
-外部システムに手順が保存されていない場合は、Markdownのランブックファイルを直接アップロードします。
+**Resolve → Runbooks** の **Execution history** タブには、以前のバージョンの CloudThinker が記録した Runbook アクションが一覧表示されます。現在、コマンドは他のエージェントのコマンドと同じく Approvals を通るため、新しいアクションはここに行を追加しません。現在のアクションは、インシデントの会話で追ってください。
 
-**セットアップ:**
-1. Runbooksページで **Upload Runbook** をクリック
-2. `.md` ファイルをドラッグ＆ドロップ（最大20ファイル、各5 MB）
-3. 確認前に必要に応じてファイル名を編集
-4. **Confirm Upload** をクリック
+| 列 | 値 |
+|---|---|
+| **Runbook** | Runbook のタイトル (ソースに Web アドレスがある場合はリンク付き) |
+| **Policy** | Auto Execute、Requires Approval、Denied、または Per Command |
+| **Approval** | Pending、Approved、Rejected、または誰にも確認しなかった場合は — |
+| **Status** | Not Started、Completed、Skipped、Failed、または何も実行されなかった場合は — |
+| **Created** | CloudThinker が提案した日時 |
 
-アップロード後、CloudThinkerはMarkdownのコードブロックから書き込みコマンド（`kubectl apply`・`aws` のミューテーション・`helm install` など）を自動抽出します。この抽出されたコマンドが[コマンドごとのパーミッション](#コマンドごとのパーミッション)の基礎となります。
+最後の列から Runbook を開けます。アップロードの場合は **View content**、Web アドレスのあるページやファイルの場合は **Open runbook** です。
 
----
+## ソースを管理する
 
-## コマンドごとのパーミッション
+各ソースの行にはトグルがあり、カーソルを合わせると他のアクションが表示されます。
 
-手動ランブックには独自の安全機能—**コマンドごとのパーミッションコントロール**—が備わっています。Markdownファイルをアップロードすると、CloudThinkerのAIがコードブロックを読み取り、すべての書き込み/変更コマンドを抽出します。これにより、エージェントが自律的に実行できる操作を細かく制御できます。
+| アクション | 内容 |
+|---|---|
+| トグル | 削除せずにソースをオフにします。CloudThinker は無効なソースを検索しません。 |
+| Edit | 接続ソースの名前または範囲を変更します。 |
+| **View content** (本のアイコン) | アップロードした Runbook の内容を表示します。 |
+| Publish | まだ **Draft** と表示されている古いアップロードのソースにのみ表示されます。公開するとソースもオンになります。新しいアップロードは常に公開されます。CloudThinker は下書きを検索しません。 |
+| Delete | **Delete runbook source** で確認したあとにソースを削除します。 |
 
-<Frame>
-  <img src="/images/incidents/runbooks/03-per-command-permissions.jpg" alt="個別の承認要否ドロップダウンを持つkubectlコマンドが表示されたコマンドごとのパーミッションダイアログ" />
-</Frame>
-<p style={{textAlign: 'center', fontSize: '0.9em', color: '#666', marginTop: '8px'}}>pod-crashloopbackoffランブックのコマンドごとのパーミッションコントロール</p>
+## ワークスペースメモリに保存された Runbook
 
-### 仕組み
+一部のデプロイメントでは、新しい Runbooks が有効になっています。その場合、**Resolve → Runbooks** と **Settings → Workspace → Autonomy → Runbooks** には、ソースの一覧ではなくワークスペースメモリに保存された Runbook が表示されます。
 
-1. **自動抽出**：アップロード後、システムはすべてのコードブロックを解析し、インフラを変更するシェルコマンド（例：`kubectl set resources`・`kubectl rollout restart`・`kubectl delete`）を特定します
-2. **読み取り専用コマンドはスキップ**：`kubectl get`・`kubectl describe`・`kubectl logs` などのコマンドは抽出されません—エージェントは常に読み取り専用コマンドを実行できます
-3. **各コマンドにパーミッションを割り当て**：抽出されたすべての書き込みコマンドはデフォルトで **Require Approval** から始まります
+| タブ | 内容 |
+|---|---|
+| **Active** | CloudThinker が RCA の間に検索する Runbook |
+| **Needs review** | エージェントが作成またはインポートし、**Accept** か **Dismiss** を待っている Runbook。有効な Runbook への変更の提案も **Accept change** または **Dismiss change** としてここで待機し、受け入れるまでは現在のバージョンが使われます。 |
+| **Archived** | 却下した Runbook。**Restore** をクリックすると元に戻せます。 |
 
-### パーミッションレベル
+手順を取り込むには **Add runbooks** をクリックし、**Upload files** または **From a Connection** を選びます。どちらの場合も、取り込みのためのエージェントの会話が開きます。調査で再現可能な修正が確認され、それに対応する Runbook がない場合、CloudThinker は新しい Runbook を提案してレビューに回すことがあります。その通知を受け取るには、[Notifications](/ja/guide/notifications) で **Runbook proposals** をオンにします。これらの Runbook のコマンドも [Approvals](/guide/approvals/overview) を通ります。
 
-| パーミッション | 動作 |
-|------------|----------|
-| **Allow** | エージェントが人間の承認なしにコマンドを即時実行します |
-| **Require Approval** | エージェントは実行前に承認をリクエストします。メール・Slack・アプリ内で通知されます |
-| **Deny** | エージェントはこのコマンドを実行できません |
+## トラブルシューティング
 
-### コマンドの管理
-
-ランブック詳細ダイアログから：
-
-- **すべてのパーミッションを一括変更**：「Set all to...」ドロップダウンを使用して、すべてのコマンドをAllow・Require Approval・Denyに一括変更します
-- **個別パーミッションの変更**：任意のコマンドの横のドロップダウンをクリックしてパーミッションレベルを調整します
-- **コマンドの追加**：新しいコマンドパターンを入力してEnterを押すと、リストに追加されます
-- **コマンドの削除**：削除アイコンをクリックしてポリシーからコマンドを削除します
-- **コマンドの全文表示**：展開矢印をクリックして複数行または長いコマンドを全文表示します
-
-<Note>
-  コマンドごとのパーミッションは現在、手動アップロードのランブックで利用可能です。外部ソース（Confluence、GitHub、GitLab）では、すべてのコマンドがデフォルトで承認必須となります。外部ソースへのコマンドごとのコントロールは近日公開予定です。
-</Note>
-
----
-
-## 承認ワークフロー
-
-RCA中にエージェントが関連ランブックを見つけ、ポリシーが承認を必要とする場合、次のフローが実行されます。
-
-### 承認フロー
-
-1. **エージェントがランブックを発見**：調査中、エージェントはソースを検索して一致する手順を特定します
-2. **ポリシー評価**：システムはワークスペースの承認ポリシーをランブックとそのコマンドに照らして確認します
-3. **通知の送信**：承認が必要な場合、設定されたすべてのチャンネルで通知が届きます：
-   - **メール**：ランブックのタイトル、ソースリンク、ポリシーの理由
-   - **Slack**：インシデントのコンテキストを含むインタラクティブ通知
-   - **アプリ内**：承認待ちを示すインシデントのバッジ
-4. **承認または拒否**：承認をクリックしてエージェントの続行を許可するか、拒否をクリックして実行をブロックします
-5. **エージェントが続行**：承認されるとエージェントはランブックコマンドを実行します。拒否された場合、エージェントはそのランブックを実行せず調査を続けます
-
-### 承認ステータス
-
-| ステータス | 意味 |
-|--------|---------|
-| **Pending** | 人間の承認待ち—エージェントはこのステップで一時停止中 |
-| **Approved** | 人間が承認済み—コマンドが実行中または完了 |
-| **Rejected** | 人間が拒否—エージェントはこのランブックをスキップして調査を継続 |
-
-### 実行ステータス
-
-承認後、各実行はその結果を追跡します：
-
-| ステータス | 意味 |
-|--------|---------|
-| **Not Started** | 承認済みだがコマンドがまだ実行されていない |
-| **Completed** | すべてのコマンドが正常に実行された |
-| **Failed** | 実行中に1つ以上のコマンドが失敗した |
-| **Skipped** | 実行がスキップされた（例：承認の有効期限切れまたは上書き） |
-
-### 実行履歴の確認
-
-Runbooksページの **Execution History** タブに切り替えると、インシデントをまたいだすべてのランブック実行を確認できます。以下の操作が可能です：
-
-- ランブックタイトルで検索
-- ポリシーの決定・承認ステータス・実行結果を確認
-- どのランブックがどのインシデントに使用されたかを追跡
-
----
-
-## ベストプラクティス
-
-**ソースの整理：**
-- ソースにわかりやすい名前を付ける（例：「K8s Emergency Runbooks」「Database Failover Procedures」）
-- パスプレフィックスとファイルパターンを使用して検索を集中・高速化する
-- Confluenceではラベルでドメイン別にランブックを分類する（例：`kubernetes`・`database`・`networking`）
-
-**パーミッション戦略：**
-- 信頼が構築されるまで、すべてのコマンドを（デフォルトの）**Require Approval** から始める
-- 十分にテストされた低リスクのコマンド（スケーリング操作・ログ収集など）を徐々に **Allow** に移行する
-- 破壊的なコマンド（delete・drop・force）は永続的に **Require Approval** に維持する
-- 自動化してはならないコマンド（本番データベースのdropなど）には **Deny** を使用する
-
-**ランブックの品質：**
-- シェル言語ヒント付きの明確なコードブロックでMarkdownのランブックを作成する（` ```bash `）
-- 最良の抽出結果のために1行に1コマンドを使用する
-- 各手順をいつ使用すべきかのコンテキストを含める—エージェントはこれをランブックとインシデントのマッチングに使用する
-- ランブックは集中させる：すべてを1つのドキュメントにまとめるより、1ファイルに1手順の方が効果的
-
----
+<AccordionGroup>
+  <Accordion title="ソースの種類に Connect first または Not connected と表示される">
+    ソースのフォームには、そのプラットフォームの接続が必要です。行をクリックして接続するか、[Connections](/ja/guide/connections/overview) から追加し、戻って **Add source** をクリックしてください。
+  </Accordion>
+  <Accordion title="RCA の間に CloudThinker が Runbook を使わなかった">
+    ソースのトグルがオンで、**Draft** と表示されていないことを確認してください。次に範囲を確認します。**Confluence Space Key**、**Path Prefix**、**File Patterns** の値が誤っていると、ファイルが見えなくなります。Runbook には症状とサービスを示すタイトルを付けてください。[CloudThinker が Runbook を見つける方法](#cloudthinker-が-runbook-を見つける方法) を参照してください。
+  </Accordion>
+  <Accordion title="アップロードが拒否された">
+    受け付けるのは 512 KB までの `.md` ファイルだけで、1 回のアップロードにつき最大 20 個です。ダイアログにはより大きなサイズ上限が表示されることがありますが、それを超えるファイルは保存時に拒否されます。大きな Runbook は手順ごとに 1 ファイルに分割してください。
+  </Accordion>
+  <Accordion title="Runbook のコマンドが確認なしで実行された">
+    Approvals のモードまたは Rule が許可しました。Runbook は独自の承認ステップを追加しません。毎回確認を求めるには、**Manual** の [Approval mode](/guide/approvals/overview) を選ぶか、確認を求める [Rule](/guide/approvals/rules) を追加します。
+  </Accordion>
+  <Accordion title="インシデントが待機したまま進まない">
+    コマンドが承認を待っています。インシデントを開き、**More actions** → **Open AI Conversation** をクリックして、**Approve** または **Decline** をクリックしてください。
+  </Accordion>
+</AccordionGroup>
 
 ## 次のステップ
 
 <CardGroup cols={2}>
-  <Card title="Root cause analysis" icon="magnifying-glass" href="/ja/guide/incident/root-cause-analysis">
-    AIエージェントがインシデントを調査する方法と、分析ワークフロー中にランブックがトリガーされるタイミングを学びます。
+  <Card title="RCA での Runbook の使われ方を見る" icon="magnifying-glass" href="/ja/guide/incident/root-cause-analysis">
+    証拠から修正の提案までの調査の流れを追います。
   </Card>
-  <Card title="承認ポリシー" icon="shield-check" href="/guide/approvals/overview">
-    エージェントが自律的に実行できる操作を制御するワークスペースレベルの承認ポリシーを設定します。
+  <Card title="承認を設定する" icon="circle-check" href="/guide/approvals/overview">
+    変更を伴うアクションを誰がどのように承認するかを決めます。
   </Card>
 </CardGroup>

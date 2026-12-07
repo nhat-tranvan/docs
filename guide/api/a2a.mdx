@@ -8,7 +8,7 @@ The A2A API lets a system outside CloudThinker ask one agent a question over the
 
 ## Prerequisites
 
-- The organization is on **Scale** or **Enterprise**. See [Pricing](/guide/billing/pricing).
+- The organization is on **Scale**, **Scale Plus** or **Enterprise**. See [Pricing](/guide/billing/pricing).
 - You have the **Developer** or **Admin** workspace role. See [Workspace users](/guide/workspace-users). If **Add an outside caller** is missing or greyed out, one of these two is the reason.
 - You know which agent should answer: CloudThinker itself or one of your custom agents. Each outside caller is tied to one agent in one workspace.
 
@@ -16,7 +16,7 @@ The A2A API lets a system outside CloudThinker ask one agent a question over the
 
 <Steps>
   <Step title="Open the sharing settings">
-    Go to **Agents settings**, open the **Sharing** tab, and find **Agents we share**.
+    Go to **Settings → Workspace → Agents**, open the **Sharing** tab, and find **Agents we share**.
   </Step>
   <Step title="Add the caller">
     Click **Add an outside caller**. Enter a **Name** your team will recognize (for example "ServiceNow"), pick the **Agent that answers**, and optionally set a **Monthly credit limit**. Leave the limit empty for no limit.
@@ -41,11 +41,22 @@ The A2A API lets a system outside CloudThinker ask one agent a question over the
 
 POST to the token URL with HTTP Basic auth (client ID as the user, secret as the password) and the `client_credentials` grant:
 
-```bash
-curl -X POST "$TOKEN_URL" \
-  -u "$CLIENT_ID:$CLIENT_SECRET" \
-  -d grant_type=client_credentials
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -X POST "$TOKEN_URL" \
+      -u "$CLIENT_ID:$CLIENT_SECRET" \
+      -d grant_type=client_credentials
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    curl.exe -X POST "$env:TOKEN_URL" `
+      -u "${env:CLIENT_ID}:${env:CLIENT_SECRET}" `
+      -d grant_type=client_credentials
+    ```
+  </Tab>
+</Tabs>
 
 ```json
 {"access_token": "eyJ...", "token_type": "Bearer", "expires_in": 3600, "scope": "a2a:ask a2a:push a2a:tasks.read"}
@@ -57,36 +68,76 @@ The token is valid for 1 hour. Request a new one when it expires. To skip this s
 
 POST a JSON-RPC 2.0 `SendMessage` request to the agent URL with the token as a Bearer token. Give each question a unique `messageId`. Resending the same `messageId` returns the first task instead of starting a new run, so retries are safe.
 
-```bash
-curl -X POST "$AGENT_URL" \
-  -H "Authorization: Bearer $ACCESS_TOKEN" \
-  -H "A2A-Version: 1.0" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "jsonrpc": "2.0",
-    "id": 1,
-    "method": "SendMessage",
-    "params": {
-      "message": {
-        "messageId": "snow-INC0012345-1",
-        "role": "ROLE_USER",
-        "parts": [{"text": "What caused the checkout-api errors in the last hour?"}]
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -X POST "$AGENT_URL" \
+      -H "Authorization: Bearer $ACCESS_TOKEN" \
+      -H "A2A-Version: 1.0" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "SendMessage",
+        "params": {
+          "message": {
+            "messageId": "snow-INC0012345-1",
+            "role": "ROLE_USER",
+            "parts": [{"text": "What caused the checkout-api errors in the last hour?"}]
+          }
+        }
+      }'
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    @'
+    {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "SendMessage",
+      "params": {
+        "message": {
+          "messageId": "snow-INC0012345-1",
+          "role": "ROLE_USER",
+          "parts": [{"text": "What caused the checkout-api errors in the last hour?"}]
+        }
       }
     }
-  }'
-```
+    '@ | curl.exe -X POST "$env:AGENT_URL" `
+      -H "Authorization: Bearer $env:ACCESS_TOKEN" `
+      -H "A2A-Version: 1.0" `
+      -H "Content-Type: application/json" `
+      --data-binary "@-"
+    ```
+  </Tab>
+</Tabs>
 
 CloudThinker waits up to 110 seconds for the run to finish, then returns the task. To get it back at once, set `"configuration": {"returnImmediately": true}` in `params`. Keep the task's `id`.
 
 If the task isn't final yet, call `GetTask` with that `id`. An agent run can take minutes, so poll every 10 to 30 seconds:
 
-```bash
-curl -X POST "$AGENT_URL" \
-  -H "Authorization: Bearer $ACCESS_TOKEN" \
-  -H "A2A-Version: 1.0" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc": "2.0", "id": 2, "method": "GetTask", "params": {"id": "<task-id>"}}'
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -X POST "$AGENT_URL" \
+      -H "Authorization: Bearer $ACCESS_TOKEN" \
+      -H "A2A-Version: 1.0" \
+      -H "Content-Type: application/json" \
+      -d '{"jsonrpc": "2.0", "id": 2, "method": "GetTask", "params": {"id": "<task-id>"}}'
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    '{"jsonrpc": "2.0", "id": 2, "method": "GetTask", "params": {"id": "<task-id>"}}' |
+      curl.exe -X POST "$env:AGENT_URL" `
+        -H "Authorization: Bearer $env:ACCESS_TOKEN" `
+        -H "A2A-Version: 1.0" `
+        -H "Content-Type: application/json" `
+        --data-binary "@-"
+    ```
+  </Tab>
+</Tabs>
 
 Stop when `status.state` is `TASK_STATE_COMPLETED`, `TASK_STATE_FAILED`, `TASK_STATE_REJECTED` or `TASK_STATE_CANCELED`. On `TASK_STATE_COMPLETED`, the answer is the `text` in `result.artifacts[].parts[]`. To avoid polling, use `SendStreamingMessage` or `SubscribeToTask`, or set a [push notification](/guide/api/a2a-reference#push-notifications) URL. See [Task fields](/guide/api/a2a-reference#task-fields) for every state.
 
@@ -98,7 +149,7 @@ The agent answers questions but doesn't make changes for an outside caller. The 
 
 ## Rotate, pause or revoke
 
-In **Agents settings → Sharing → Agents we share**, each caller's row has three controls:
+In **Settings → Workspace → Agents → Sharing → Agents we share**, each caller's row has three controls:
 
 - **New secret**: the old secret stops working at once. Tokens already issued keep working until they expire, up to 1 hour. Update the secret in the calling system right away.
 - The **Let &lt;name&gt; ask** switch: turned off, it pauses the caller, and new questions are refused with `client_inactive`. Turn it back on to resume.

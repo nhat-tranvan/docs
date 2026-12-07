@@ -111,46 +111,87 @@ You get **one** Kubernetes connection per workspace, and agents work in the kube
   <Step title="Build a kubeconfig for that account">
     Run this from a shell whose current `kubectl` context is the target cluster. First, read and check the API server address:
 
-    ```bash
-    SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
-    echo $SERVER
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        SERVER=$(kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}')
+        echo $SERVER
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $SERVER = kubectl config view --minify -o jsonpath='{.clusters[0].cluster.server}'
+        $SERVER
+        ```
+      </Tab>
+    </Tabs>
 
     It must print a public hostname or IP. If it shows `127.0.0.1`, `localhost`, or a private address such as `10.x` or `192.168.x` (common on kind, minikube, k3d, or behind a local proxy), CloudThinker can't reach it, so stop and fix access first.
 
     Then, in the same shell, write `cloudthinker-kubeconfig.yaml` with the token and CA certificate embedded:
 
-    ```bash
-    CA=$(kubectl get secret cloudthinker-reader-token -n cloudthinker -o jsonpath='{.data.ca\.crt}')
-    TOKEN=$(kubectl get secret cloudthinker-reader-token -n cloudthinker -o jsonpath='{.data.token}' | base64 --decode)
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        CA=$(kubectl get secret cloudthinker-reader-token -n cloudthinker -o jsonpath='{.data.ca\.crt}')
+        TOKEN=$(kubectl get secret cloudthinker-reader-token -n cloudthinker -o jsonpath='{.data.token}' | base64 --decode)
 
-    cat > cloudthinker-kubeconfig.yaml <<EOF
-    apiVersion: v1
-    kind: Config
-    clusters:
-    - name: target
-      cluster:
-        server: ${SERVER}
-        certificate-authority-data: ${CA}
-    users:
-    - name: cloudthinker-reader
-      user:
-        token: ${TOKEN}
-    contexts:
-    - name: cloudthinker
-      context:
-        cluster: target
-        user: cloudthinker-reader
-    current-context: cloudthinker
-    EOF
-    ```
+        cat > cloudthinker-kubeconfig.yaml <<EOF
+        apiVersion: v1
+        kind: Config
+        clusters:
+        - name: target
+          cluster:
+            server: ${SERVER}
+            certificate-authority-data: ${CA}
+        users:
+        - name: cloudthinker-reader
+          user:
+            token: ${TOKEN}
+        contexts:
+        - name: cloudthinker
+          context:
+            cluster: target
+            user: cloudthinker-reader
+        current-context: cloudthinker
+        EOF
+        ```
 
-    On older macOS releases, replace `base64 --decode` with `base64 -D`, and keep the closing `EOF` at the very start of its line.
+        On older macOS releases, replace `base64 --decode` with `base64 -D`, and keep the closing `EOF` at the very start of its line.
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $CA = kubectl get secret cloudthinker-reader-token -n cloudthinker -o jsonpath='{.data.ca\.crt}'
+        $TOKEN = kubectl get secret cloudthinker-reader-token -n cloudthinker -o jsonpath='{.data.token}'
+        $TOKEN = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($TOKEN))
+
+        @"
+        apiVersion: v1
+        kind: Config
+        clusters:
+        - name: target
+          cluster:
+            server: $SERVER
+            certificate-authority-data: $CA
+        users:
+        - name: cloudthinker-reader
+          user:
+            token: $TOKEN
+        contexts:
+        - name: cloudthinker
+          context:
+            cluster: target
+            user: cloudthinker-reader
+        current-context: cloudthinker
+        "@ | Set-Content -Encoding ascii cloudthinker-kubeconfig.yaml
+        ```
+      </Tab>
+    </Tabs>
 
     **Success state:** `kubectl --kubeconfig cloudthinker-kubeconfig.yaml get nodes` lists your nodes. This is the same command CloudThinker runs to test the connection.
   </Step>
   <Step title="Upload the kubeconfig in CloudThinker">
-    Open **More → Workspace settings → Connections**, select **Kubernetes**, and upload `cloudthinker-kubeconfig.yaml` in the **KUBECONFIG** field. Click **Connect**.
+    Open **Settings → Workspace → Connections**, select **Kubernetes**, and upload `cloudthinker-kubeconfig.yaml` in the **KUBECONFIG** field. Click **Connect**.
 
     **Success state:** the connection shows **Connecting** and **Verifying**, then a **Connected** status.
   </Step>
@@ -173,8 +214,28 @@ Read access is cluster-wide, including `kube-system`, because a ClusterRoleBindi
 Custom resources aren't covered, so agents can't see CRD-based objects such as Argo CD applications or Istio virtual services. To let them, add a rule with each resource's API group to the ClusterRole.
 
 <Tip>
-Trim the role to what you need. Drop `configmaps` if yours hold sensitive values, and drop the `rbac.authorization.k8s.io` rule if you don't want RBAC reviews. A `403` in an answer names the resource the role is missing.
+Trim the role to what you need. Drop `configmaps` if yours hold sensitive values, and drop the `rbac.authorization.k8s.io` rule if you don't want RBAC reviews. Workload specs (pods, deployments, statefulsets, jobs, cronjobs) are readable too, so a password written inline as `env: value:` is visible to agents. Reference it with `secretKeyRef` or `envFrom.secretRef` instead. A `403` in an answer names the resource the role is missing.
 </Tip>
+
+### Never grant these
+
+<Warning>
+Each of these turns a read-only role into one that can read credentials or run commands. Keep them out of every role bound to `cloudthinker-reader`.
+
+- **`"*"` in `resources` or `apiGroups`.** It matches every resource and subresource, including Secrets and `pods/exec`, even with only `get`, `list`, and `watch`.
+- **`secrets`.** `get` alone returns every password and key stored in them.
+- **`pods/exec` and `pods/attach`.** They let the agent run commands inside a container, with that container's own credentials. On many clusters, `get` alone is enough to open a session.
+- **`pods/portforward`.** It opens a direct network path to any port on a pod, such as a database.
+- **`nodes/proxy`.** It reaches the kubelet API on each node, which can run commands in any pod on that node.
+- **The `impersonate`, `escalate`, and `bind` verbs.** They let the account act as someone else or grant itself more rights.
+
+Check the account after any role change. Both commands must print `no`:
+
+```bash
+kubectl auth can-i get pods --subresource=exec --as=system:serviceaccount:cloudthinker:cloudthinker-reader
+kubectl auth can-i get secrets --as=system:serviceaccount:cloudthinker:cloudthinker-reader
+```
+</Warning>
 
 ## Write access
 
@@ -186,7 +247,7 @@ Agents run a change such as `scale`, `rollout restart`, `cordon`, `drain`, or `a
 | Write rules granted | Off | Read-only. CloudThinker refuses every change before it reaches the cluster. |
 | Write rules granted | On | Agents can propose changes. Your [Rules and Approval mode](/guide/approvals/overview) decide each one. |
 
-To lock writes in CloudThinker as well, open **More → Workspace settings → Connections**, select **Kubernetes**, and turn off the **Allow writes** switch on its detail panel.
+To lock writes in CloudThinker as well, open **Settings → Workspace → Connections**, select **Kubernetes**, and turn off the **Allow writes** switch on its detail panel.
 
 <ApprovalDefault />
 
@@ -254,7 +315,7 @@ subjects:
   namespace: cloudthinker
 ```
 
-**Success state:** `kubectl auth can-i patch deployments/scale -n payments --as=system:serviceaccount:cloudthinker:cloudthinker-reader` prints `yes`.
+**Success state:** `kubectl auth can-i patch deployments --subresource=scale -n payments --as=system:serviceaccount:cloudthinker:cloudthinker-reader` prints `yes`.
 
 ## Agent capabilities
 
@@ -283,7 +344,7 @@ Which nodes are under memory or disk pressure, and what is using the most memory
 Which service accounts are bound to cluster-admin?
 ```
 
-## Rotate the token
+## Rotate or revoke the token
 
 Kubernetes is a single-connection service, so it has no pencil icon or **Edit Instance** dialog while it's healthy. Create the new token first and delete the old Secret last: deleting it first cuts the cluster off before you have a working replacement.
 
@@ -332,11 +393,29 @@ Kubernetes is a single-connection service, so it has no pencil icon or **Edit In
 A disconnect and reconnect starts a new connection:
 
 - Agents and scheduled [automations](/guide/automation/automations) can't use the cluster between the disconnect and the reconnect.
-- Discovery runs again and spends credits.
+- The first-connect deep-look chat opens again and spends credits.
 - **Allow writes** goes back to on. Turn it off again if you had it off.
 - Check that [Rules](/guide/approvals/rules) naming the Kubernetes connection still list it.
 
 If your policy bans long-lived credentials, skip the Secret and build the kubeconfig with a short-lived token from `kubectl create token cloudthinker-reader -n cloudthinker --duration=<time>`. The connection breaks when that token expires, so you rebuild and upload the kubeconfig each time.
+
+### Revoke access
+
+The token in `cloudthinker-reader-token` never expires. To cut CloudThinker off at once, delete that Secret (or `cloudthinker-reader-token-2` after a rotation):
+
+```bash
+kubectl delete secret cloudthinker-reader-token -n cloudthinker
+```
+
+Kubernetes rejects the token as soon as the Secret is gone. To give access back with a new token, run `kubectl apply -f cloudthinker-reader.yaml` again, rebuild the kubeconfig from step 2, and upload it with **Replace credentials** on the detail panel.
+
+To remove everything CloudThinker uses in the cluster:
+
+```bash
+kubectl delete clusterrolebinding cloudthinker-reader
+kubectl delete clusterrole cloudthinker-reader
+kubectl delete namespace cloudthinker
+```
 
 ## Troubleshooting
 
@@ -347,7 +426,7 @@ CloudThinker could not reach the API server in the kubeconfig. Check that the `s
 </Accordion>
 
 <Accordion title="error: You must be logged in to the server (Unauthorized)">
-The token is wrong, expired, or was revoked. Check that the `cloudthinker-reader-token` Secret still exists, then rebuild the kubeconfig from step 2 and upload it through [Rotate the token](#rotate-the-token).
+The token is wrong, expired, or was revoked. Check that the `cloudthinker-reader-token` Secret still exists, then rebuild the kubeconfig from step 2 and upload it through [Rotate or revoke the token](#rotate-or-revoke-the-token).
 </Accordion>
 
 <Accordion title="Error from server (Forbidden) in an answer">
@@ -371,7 +450,7 @@ Metrics Server is not installed or not ready. Run `kubectl top nodes` to check. 
 <ConnectionSecurity />
 
 - **Keep Secrets out of the role.** The manifest above never grants Secret reads, so agents can't read Secret objects. Pod logs and ConfigMaps are readable, so drop `pods/log` or `configmaps` from the role if they hold sensitive data. Env values set directly in a pod spec are readable through `pods`, so move sensitive ones into Secrets.
-- **Rotate the token.** The token Secret never expires on its own, so rotate it on your normal schedule. See [Rotate the token](#rotate-the-token).
+- **Rotate the token.** The token Secret never expires on its own, so rotate it on your normal schedule. See [Rotate or revoke the token](#rotate-or-revoke-the-token).
 - **Revoke in one command.** Delete the token Secret to cut access immediately, or delete the `cloudthinker` namespace plus the ClusterRole and binding to remove everything.
 
 ## Related
@@ -387,6 +466,6 @@ Metrics Server is not installed or not ready. Run `kubectl top nodes` to check. 
     Decide which cluster changes run, wait for a person, or are refused
   </Card>
   <Card title="Connections Overview" icon="plug" href="/guide/connections/overview">
-    How connection status, testing, and discovery work
+    How connection status and testing work
   </Card>
 </CardGroup>
