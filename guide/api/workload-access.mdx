@@ -1,15 +1,20 @@
 ---
 title: OIDC Workload Access
-description: "Let GitHub Actions, GitLab CI and Kubernetes jobs call CloudThinker with their own OIDC token, with no stored API token."
+description: "Let GitHub Actions, GitLab CI, Kubernetes, AWS, Google Cloud and Azure workloads call CloudThinker with their own OIDC token, with no stored API token."
 icon: id-badge
+tag: "Early access"
 ---
 
-A GitHub Actions job, a GitLab CI job or a Kubernetes pod can trade the OIDC token its platform signs for a short-lived CloudThinker token. You store no CloudThinker secret in CI, so there is nothing to leak, rotate or revoke by hand.
+A GitHub Actions job, a GitLab CI job, a Kubernetes pod, or a workload running as an AWS IAM role, a Google Cloud service account or an Azure managed identity can trade the OIDC token its platform signs for a short-lived CloudThinker token. You store no CloudThinker secret in CI, so there is nothing to leak, rotate or revoke by hand.
+
+<Note>
+  OIDC Workload Access is in **early access** and off by default. [Contact CloudThinker](https://cloudthinker.io/contact) to turn it on for your workspace.
+</Note>
 
 ## How it works
 
-1. A workspace Admin saves a **workload trust**: which repository, project or pod may sign in, and which service account it acts as.
-2. The job asks its platform for an OIDC token (a signed JWT) whose audience is `urn:cloudthinker:workspace:<workspace-id>`.
+1. A workspace Admin saves a **workload trust**: which repository, project, pod or cloud identity may sign in, and which service account it acts as.
+2. The job asks its platform for an OIDC token (a signed JWT) whose audience is `urn:cloudthinker:workspace:<workspace-id>`. Azure is the exception: the audience is the client ID of an app you register.
 3. The job sends that JWT to CloudThinker's token URL. CloudThinker checks the signature, issuer, audience, expiry and claims against the trust, then returns a token that starts with `ct_wit_` and lives 15 minutes at most.
 4. The job calls the API with the `ct_wit_` token as a bearer. It acts as the trust's service account, with that account's role.
 
@@ -17,7 +22,7 @@ A GitHub Actions job, a GitLab CI job or a Kubernetes pod can trade the OIDC tok
 
 - A workspace **Admin**, to create the trust.
 - If **Settings → Workspace → Access** has no **OIDC** tab, contact CloudThinker to turn it on.
-- A supported platform: GitHub Actions; GitLab 18.4 or later, reachable by CloudThinker over HTTPS; or Kubernetes 1.30 or later.
+- A supported platform: GitHub Actions; GitLab 18.4 or later, reachable by CloudThinker over HTTPS; Kubernetes 1.30 or later; an AWS account with IAM outbound identity federation turned on; a Google Cloud service account on GCE, GKE, Cloud Run or Cloud Functions; or an Azure managed identity.
 - `curl` and `jq` in the job's image, for the snippets below.
 
 ## Connect a workload
@@ -27,7 +32,7 @@ A GitHub Actions job, a GitLab CI job or a Kubernetes pod can trade the OIDC tok
     Open **Settings → Workspace → Access**, click the **OIDC** tab, then **Connect a workload**.
   </Step>
   <Step title="Name the trust and pick the provider">
-    Enter a **Trust name** that says what runs, such as `release workflow`. Under **Workload provider**, pick **GitHub Actions**, **GitLab CI** or **Kubernetes**.
+    Enter a **Trust name** that says what runs, such as `release workflow`. Under **Workload provider**, pick **GitHub Actions**, **GitLab CI**, **Kubernetes**, **AWS**, **Google Cloud** or **Azure**.
   </Step>
   <Step title="Describe the workload">
     Fill in the provider's fields. See [Set up your provider](#set-up-your-provider) for what each one matches.
@@ -42,11 +47,9 @@ A GitHub Actions job, a GitLab CI job or a Kubernetes pod can trade the OIDC tok
 
 **Success state:** the trust's page opens with **Status** `Configured` and **Last exchange** `None yet`. Its **CI setup** block holds a snippet with your workspace's audience and token URL; click **Copy** to copy it into the job.
 
-The form also offers **AWS**, **Google Cloud** and **Azure**. This page covers GitHub Actions, GitLab CI and Kubernetes; for the others, follow the form's fields and its **CI setup** snippet.
-
 ## Set up your provider
 
-An optional field left blank matches anything, so fill in as much as you know. GitHub and GitLab names match without regard to case; IDs and Kubernetes names must match exactly.
+An optional field left blank matches anything, so fill in as much as you know. GitHub and GitLab names match without regard to case; IDs, Kubernetes names and cloud identities must match exactly.
 
 <Tabs>
   <Tab title="GitHub Actions">
@@ -194,6 +197,74 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
     The kubelet keeps the same token in the file until it is older than 80% of its lifetime. A long-running pod exchanges each token once, then reuses the `ct_wit_` token until `expires_in` runs out.
   </Tab>
+  <Tab title="AWS">
+    | Field | What to enter |
+    | --- | --- |
+    | **Account issuer** | Your account's issuer, such as `https://<id>.tokens.sts.global.api.aws`. AWS shows it after you turn on IAM outbound identity federation for the account. |
+    | **AWS account ID** | The 12-digit account ID. |
+    | **IAM role ARN** | The exact ARN of the role the workload runs as, such as `arn:aws:iam::123456789012:role/release`. It must belong to the account above. |
+
+    The trust matches the role, never a single assumed-role session. Tags set on the request or the principal are never matched.
+
+    The role needs `sts:GetWebIdentityToken`. Run this in the workload, for example a CodeBuild job, an EC2 instance or a Lambda function:
+
+    ```bash cloudthinker-token.sh
+    JWT=$(aws sts get-web-identity-token \
+      --region us-east-1 \
+      --audience urn:cloudthinker:workspace:<workspace-id> \
+      --signing-algorithm RS256 \
+      --duration-seconds 300 \
+      --query WebIdentityToken --output text)
+    export CLOUDTHINKER_TOKEN=$(curl -sSf "$CT_TOKEN_URL" \
+      -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+      --data-urlencode assertion="$JWT" | jq -r .access_token)
+    ```
+
+    Keep `--signing-algorithm RS256`: CloudThinker accepts only RS256.
+  </Tab>
+  <Tab title="Google Cloud">
+    | Field | What to enter |
+    | --- | --- |
+    | **Google service account unique ID** | The account's numeric unique ID, from `gcloud iam service-accounts describe <email> --format='value(uniqueId)'`. Google never reuses it. |
+    | **Google service account email** | The account's email, such as `release@my-project.iam.gserviceaccount.com`. |
+
+    Both must match. Every Google identity shares the issuer `https://accounts.google.com`, so the unique ID is required.
+
+    Run this on GCE, GKE, Cloud Run or Cloud Functions, as the service account. `format=full` is required: only it carries the email.
+
+    ```bash cloudthinker-token.sh
+    JWT=$(curl -sSf -H "Metadata-Flavor: Google" \
+      "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=urn:cloudthinker:workspace:<workspace-id>&format=full")
+    export CLOUDTHINKER_TOKEN=$(curl -sSf "$CT_TOKEN_URL" \
+      -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+      --data-urlencode assertion="$JWT" | jq -r .access_token)
+    ```
+
+    Each ID token works once. Fetch a new one from the metadata server for the next exchange.
+  </Tab>
+  <Tab title="Azure">
+    | Field | What to enter |
+    | --- | --- |
+    | **Tenant ID** | Your Microsoft Entra tenant ID. |
+    | **Application (client) ID** | The client ID of an app you register in Entra for CloudThinker. It is the token's audience. Enter the GUID, not an `api://` URI. |
+    | **Managed identity object ID** | The object (principal) ID of the managed identity the workload runs as. |
+
+    In the app's manifest, set `requestedAccessTokenVersion` to `2`. CloudThinker refuses v1.0 tokens.
+
+    Because the audience names your app, not the workspace, the exchange also sends the trust's ID. The **CI setup** snippet on the trust's page fills it in:
+
+    ```bash cloudthinker-token.sh
+    JWT=$(curl -sSf -H "Metadata: true" \
+      "http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=<application-client-id>" \
+      | jq -r .access_token)
+    export CLOUDTHINKER_TOKEN=$(curl -sSf "$CT_TOKEN_URL" \
+      -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
+      -d trust_id=<trust-id> \
+      --data-urlencode assertion="$JWT" | jq -r .access_token)
+    ```
+
+    Azure hands every caller on the host the same cached token, so an Azure token can be exchanged more than once until it expires, and it may live up to 24 hours. Anyone who copies it from the host can use it until then, so give the trust's service account the lowest role it needs.
+  </Tab>
 </Tabs>
 
 **Success state:** the job prints the service account's `role` and your workspace ID, and the trust's **Last exchange** reads `Succeeded`.
@@ -214,7 +285,7 @@ curl -sS "$CT_TOKEN_URL" \
 
 `expires_in` is the trust's **Maximum token lifetime**, or less when the JWT expires sooner. A `ct_wit_` token doesn't refresh: when it runs out, exchange a new JWT.
 
-CloudThinker accepts each JWT once, so a second exchange of the same JWT is refused. The JWT must be signed with RS256, carry `iss`, `sub`, `aud`, `exp`, `iat` and `jti`, and live one hour or less from `iat` to `exp`.
+CloudThinker accepts each JWT once, so a second exchange of the same JWT is refused. The JWT must be signed with RS256, carry `iss`, `sub`, `aud`, `exp`, `iat` and `jti`, and live one hour or less from `iat` to `exp`. Two exceptions: Google ID tokens carry no `jti` and are still accepted once each, and Azure tokens can be exchanged again until they expire and may live up to 24 hours.
 
 ## What a workload token can do
 
@@ -279,12 +350,12 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
   <Accordion title="token_lifetime_too_long, token_expired or token_not_yet_valid">
     **Cause:** the JWT lives longer than one hour, has expired, or isn't valid yet. CloudThinker allows 60 seconds of clock skew.
 
-    **Fix:** in GitLab, set the job's `timeout` to one hour or less. In Kubernetes, set `expirationSeconds` to 3600 or less. Exchange the JWT soon after you request it.
+    **Fix:** in GitLab, set the job's `timeout` to one hour or less. In Kubernetes, set `expirationSeconds` to 3600 or less. On AWS, keep `--duration-seconds` at 3600 or less. Exchange the JWT soon after you request it.
   </Accordion>
   <Accordion title="audience_mismatch or issuer_not_trusted">
     **Cause:** the JWT's audience isn't `urn:cloudthinker:workspace:<workspace-id>` for this workspace, or no trust in the workspace has the JWT's issuer.
 
-    **Fix:** copy the **Audience** from the trust's page into the job. Check that **GitLab URL** or **Cluster issuer** matches the `iss` claim exactly.
+    **Fix:** copy the **Audience** from the trust's page into the job. Check that **GitLab URL**, **Cluster issuer** or **Account issuer** matches the `iss` claim exactly. On Azure, check the app issues v2.0 tokens and the job sends `trust_id`.
   </Accordion>
   <Accordion title="signing_key_unknown, signature_invalid or issuer_unavailable">
     **Cause:** CloudThinker can't find or fetch the key that signed the JWT, or the signature doesn't verify. For a cluster with pasted **Signing keys**, the cluster has usually rotated its keys.
@@ -317,7 +388,7 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
     | `unsupported_grant_type` | 400 | `grant_type` isn't `urn:ietf:params:oauth:grant-type:jwt-bearer`. |
     | `unsupported_content_type` | 400 | The body isn't `application/x-www-form-urlencoded`. |
     | `assertion_missing` | 400 | No `assertion` was sent. |
-    | `trust_id_invalid`, `trust_id_not_allowed` | 400 | A `trust_id` was sent. GitHub, GitLab and Kubernetes don't use one; remove it. |
+    | `trust_id_invalid`, `trust_id_not_allowed` | 400 | The `trust_id` isn't a valid trust ID, or was sent for a provider that doesn't use one. Only Azure sends `trust_id`; remove it for every other provider. |
     | `assertion_malformed` | 400 | The `assertion` isn't a readable JWT. |
     | `algorithm_not_allowed` | 400 | The JWT isn't signed with RS256. |
     | `audience_mismatch` | 400 | The audience isn't this workspace's. |
@@ -339,7 +410,7 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
 
 ## Keep workloads safe
 
-- Pin the identity with IDs: **Owner ID** or **Group ID**, plus a repository or project, and a UID for Kubernetes.
+- Pin the identity with IDs: **Owner ID** or **Group ID**, plus a repository or project, and a UID for Kubernetes. AWS, Google Cloud and Azure trusts always pin one role, service account or managed identity.
 - Limit refs: set **Branch or tag**, and keep **Protected branches and tags only** on in GitLab.
 - Give each trust its own service account with the lowest role it needs, so disabling one stops one workload.
 - Mask the `ct_wit_` token in logs, as the GitHub snippet does with `::add-mask::`, and never print the JWT.
