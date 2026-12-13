@@ -24,6 +24,7 @@ GROUPS = [
     # Enterprise tab; chat apps live in Get started. The hub table links all of them.
     ("Admin Settings", ["guide/admin-settings", "guide/organization", "guide/workspaces",
                         "guide/billing/subscription", "guide/billing/pricing",
+                        "guide/billing/aws-marketplace",
                         "guide/billing/credit-limits", "guide/billing/usage",
                         "guide/capabilities", "guide/workers",
                         "guide/worker-security"]),
