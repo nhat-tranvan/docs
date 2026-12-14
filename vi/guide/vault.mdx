@@ -1,0 +1,108 @@
+---
+title: Vault
+description: "Lưu API key, token và cấu hình một lần để agent dùng trong lệnh mà không bao giờ thấy giá trị thật."
+icon: vault
+---
+
+Vault lưu trữ các API key, token và biến cấu hình mà agent cần khi chạy lệnh. Giá trị được mã hóa khi lưu trữ, chỉ được truyền dưới dạng biến môi trường khi lệnh thực sự tham chiếu đến, và không bao giờ hiển thị lại trên trình duyệt hay gửi cho mô hình AI.
+
+<Note>
+Vault thay thế trang **Credentials**. Các credential đã lưu của workspace đã có sẵn trong Vault ở tab **Shared**, và liên kết `/credentials` sẽ tự động chuyển sang Vault.
+</Note>
+
+## Chọn Vault, Connections hay BYOK?
+
+| Bạn muốn cấp cho agent | Dùng | Đường dẫn |
+|---|---|---|
+| Quyền truy cập dịch vụ quen thuộc (GitHub, Datadog, AWS, database, v.v.) | [Connections](/vi/guide/connections/overview) — có sẵn tool, kiểm tra kết nối và nút **Test** | **Settings → Workspace → Connections** |
+| API key, token hoặc secret khác cho lệnh chạy | **Vault** (trang này) | **Settings → Workspace → Vault** |
+| Key LLM riêng của bạn để chạy mô hình | [BYOK](/vi/guide/byok) | **Settings → Organization → BYOK** hoặc **Workspace → BYOK** |
+
+## Các phạm vi (Scope) và phân quyền
+
+Vault chia key thành 3 tab. Khi lệnh chạy, CloudThinker ưu tiên theo thứ tự: **Temporary → Personal → Shared**. Nếu một Temporary key hết hạn, hệ thống không tự rơi xuống Personal hay Shared.
+
+| Tab | Ai sử dụng | Ai có quyền thêm / sửa |
+|---|---|---|
+| **Shared** | Mọi lượt chạy trong workspace, bao gồm Automation chạy theo lịch, webhook và system run | **Admin** quản lý toàn bộ. **Developer** được thêm key Shared mới; muốn ghi đè hoặc xóa key Shared đã có cần quyền Admin. **Viewer** chỉ xem tên key. |
+| **Personal** | Chỉ các lượt chạy tương tác của riêng bạn (gồm subagent bạn khởi chạy). Ghi đè Shared key cùng tên. | Chính bạn (Developer và Admin; ẩn với Viewer). Tự động xóa khi bạn rời khỏi workspace hoặc organization (kể cả SCIM). |
+| **Temporary** | Chỉ dùng trong một cuộc hội thoại của bạn trong 24 giờ. Nhấn **Keep** để lưu sang Personal hoặc Shared, hoặc xóa sớm. | Chính bạn. Trong Room có nhiều người, Temporary key của từng thành viên được tách biệt hoàn toàn. |
+
+<Warning>
+Các lượt chạy tự động (Automation theo lịch, webhook, system run) chỉ nhận key ở tab **Shared**. Nếu Automation cần dùng một key đang chỉ có ở Personal, hãy lưu key đó vào **Shared**.
+</Warning>
+
+## Thêm hoặc nhập key
+
+<Steps>
+  <Step title="Mở Vault">
+    Vào **Settings → Workspace → Vault** và nhấn **Add**.
+  </Step>
+  <Step title="Chọn phạm vi lưu">
+    Ở mục **Save for**, chọn **Personal** (chỉ cho lượt chạy của bạn) hoặc **Shared** (cho cả workspace).
+  </Step>
+  <Step title="Nhập key hoặc tải tệp .env">
+    | Trường | Cách nhập |
+    |---|---|
+    | **Name** | Tên biến môi trường, ví dụ `STRIPE_API_KEY`. Chỉ gồm chữ hoa, số và `_`; không bắt đầu bằng số. Tối đa 255 ký tự. |
+    | **Value** | Giá trị bí mật hoặc cấu hình (tối đa 64 KiB, không chứa byte NUL). |
+    | **Secret** | Mặc định bật: giá trị không hiển thị lại và tự động ẩn trong kết quả lệnh. Chỉ tắt cho cấu hình không nhạy cảm như `REGION`. |
+
+    Bạn có thể dán nhiều dòng `KEY=value` hoặc nhấn **Import file** để tải tệp `.env` (tối đa 50 key mỗi lần lưu).
+  </Step>
+  <Step title="Nhấn Save">
+    Key xuất hiện ngay trong danh sách và sẵn sàng cho lệnh tiếp theo của agent.
+  </Step>
+</Steps>
+
+## Cung cấp hoặc gắn thẻ `$KEY` trong chat
+
+- **Thẻ Key request:** Khi agent thiếu key, nó sẽ mở thẻ **Key request** ngay trong chat và tạm dừng lượt chạy. Chỉ người được nêu ở **Asked of** mới có thể nhập giá trị; chọn **This chat · 24 h**, **Personal** hoặc **Shared** rồi nhấn **Save and continue**.
+- **Gắn thẻ `$`:** Gõ `$` trong ô nhập chat để chọn bất kỳ key **Personal** hoặc **Shared** nào (ví dụ `$STRIPE_API_KEY`) mà không cần dán giá trị thật.
+- **Chặn dán secret thô:** Nếu bạn vô tình dán API key thật vào khung chat, CloudThinker sẽ chặn lại trước khi gửi và cho phép lưu thẳng vào **Personal** hoặc **Shared** Vault.
+
+## Cách agent nhận Vault key
+
+Để tránh lộ secret và chặn nguy cơ hijack khi cài gói, Vault **không** truyền toàn bộ key vào mọi lệnh shell. Một lệnh chỉ nhận Vault key khi key đó được tham chiếu rõ ràng qua một trong 3 cách:
+
+1. **Tên key trong lệnh:** ví dụ `$STRIPE_API_KEY`, `${STRIPE_API_KEY}` hoặc `os.environ["STRIPE_API_KEY"]`.
+2. **Thẻ `$KEY` trong tin nhắn chat:** bạn nhắc `$STRIPE_API_KEY` trong câu lệnh gửi agent.
+3. **Tham số `vault_keys`:** agent truyền `vault_keys: ["STRIPE_API_KEY"]` khi chạy script gián tiếp (ví dụ `python3 scripts/check.py`).
+
+Các lệnh không nhắc tới Vault key (như `pip install`, `npm install`, `git`, `printenv`) sẽ không nhận bất kỳ Vault key nào.
+
+## Quản lý Vault qua CLI
+
+<Note>
+Lần đăng nhập mặc định (`cloudthinker login`) chỉ cấp các quyền đọc/chat an toàn và **không** cấp quyền xóa (`vault:delete`) hoặc ghi đè Shared key. Khi cần thao tác xóa hoặc ghi đè, hãy chạy `cloudthinker auth refresh --scope vault:delete` (hoặc `--scope vault:write`) để xác nhận lại trên trình duyệt.
+</Note>
+
+<Tabs>
+  <Tab title="macOS / Linux (bash)">
+    ```bash
+    cloudthinker vault list
+    printf '%s' "$STRIPE_API_KEY" | cloudthinker vault set STRIPE_API_KEY --value-stdin
+    cloudthinker vault set STRIPE_API_KEY --from-env STRIPE_API_KEY --scope shared
+    cloudthinker auth refresh --scope vault:delete
+    cloudthinker vault delete STRIPE_API_KEY --scope personal --yes
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    cloudthinker vault list
+    $env:STRIPE_API_KEY |
+      cloudthinker vault set STRIPE_API_KEY --value-stdin
+    cloudthinker vault set STRIPE_API_KEY `
+      --from-env STRIPE_API_KEY --scope shared
+    cloudthinker auth refresh --scope vault:delete
+    cloudthinker vault delete STRIPE_API_KEY --scope personal --yes
+    ```
+  </Tab>
+</Tabs>
+
+## Bảo mật, giới hạn và Audit Logs
+
+- **Mã hóa & che giá trị:** Giá trị được mã hóa Fernet (AES + HMAC) khi lưu, không bao giờ trả về qua API hay `ct_vault.list`, và tự động che trong kết quả lệnh.
+- **Chặn biến điều khiển & tiền tố hệ thống:** Các tiền tố dành cho Connections (`AWS_*`, `GITHUB_TOKEN`, `KUBECONFIG`, v.v.) và biến điều khiển runtime/proxy (`BASH_ENV`, `LD_*`, `NODE_OPTIONS`, `PIP_INDEX_URL`, `UV_INDEX_URL`, `HTTP_PROXY`, `SSL_CERT_FILE`, v.v.) bị từ chối khi ghi và loại bỏ khi inject.
+- **Giới hạn số lượng:** Tối đa **500** Shared key/workspace, **200** Personal key/người, **100** Temporary key/cuộc hội thoại (ghi đè key đã có không bị chặn).
+- **Audit Logs:** Trên gói Scale và Enterprise, mọi thao tác Vault (từ trang Vault, thẻ chat, Keep, CLI hay khi xóa thành viên) đều được ghi nhận trong [Audit Logs](/vi/guide/security/audit-logs) mà không lộ tên hay giá trị key.
