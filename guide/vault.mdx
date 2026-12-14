@@ -1,0 +1,153 @@
+---
+title: Vault
+description: "Save the API keys, tokens, and settings your agents need once. Agents use them in commands without ever seeing the values."
+icon: vault
+---
+
+Vault holds the API keys, tokens, and plain settings your agents use in commands. Values are encrypted at rest, injected as environment variables only when a command needs them, and never sent back to your browser or shown to the model.
+
+<Note>
+Vault replaces **Credentials**. Your saved workspace credentials are already in Vault under **Shared**, and bookmarks to `/credentials` open Vault automatically.
+</Note>
+
+## Vault, Connections, or BYOK?
+
+CloudThinker keeps secrets in three places. Pick the one that matches what you're storing.
+
+| You want to give agents | Use | Where |
+|---|---|---|
+| Access to a known product (GitHub, Datadog, AWS, databases, etc.) | [Connections](/guide/connections/overview) — adds tools, health checks, and **Test** | **Settings → Workspace → Connections** |
+| Any other key a command needs (internal API token, vendor key with no Connection) | **Vault** (this page) | **Settings → Workspace → Vault** |
+| Your own LLM provider keys for model inference | [BYOK](/guide/byok) | **Settings → Organization → BYOK** or **Workspace → BYOK** |
+
+## Scopes and permissions
+
+Vault organizes keys into three tabs. When a command runs, CloudThinker resolves each key name in order: **Temporary → Personal → Shared**. If a Temporary key expires, it never falls back to a lower scope.
+
+| Tab | Who uses it | Who can add or change it |
+|---|---|---|
+| **Shared** | Everyone's runs in the workspace, plus scheduled Automations, webhooks, and system runs | **Admins** manage all Shared keys. **Developers** can add new Shared keys; replacing or deleting an existing Shared key requires an Admin. **Viewers** see key names only. |
+| **Personal** | Only your own interactive runs (including subagents you start). Overrides a Shared key with the same name. | You (Developers and Admins; hidden from Viewers). Deleted automatically if you leave or are removed from the workspace or organization (including SCIM). |
+| **Temporary** | Only your runs in one chat, for 24 hours. Click **Keep** to save it as Personal or Shared, or delete it early. | You. In a shared Room, each member's Temporary keys stay isolated. |
+
+<Warning>
+Unattended runs (scheduled Automations, webhooks, and system runs) receive **Shared** keys only. If an Automation references a key that exists only in Personal Vault, save it under **Shared** so scheduled runs can use it.
+</Warning>
+
+## Add or import keys
+
+<Steps>
+  <Step title="Open Vault">
+    Go to **Settings → Workspace → Vault** and click **Add**.
+  </Step>
+  <Step title="Choose a scope">
+    Under **Save for**, choose **Personal** (only your runs) or **Shared** (the whole workspace).
+  </Step>
+  <Step title="Enter keys or import a dotenv file">
+    | Field | What to enter |
+    |---|---|
+    | **Name** | Environment variable name, e.g. `STRIPE_API_KEY`. Uppercase letters, digits, and `_`; cannot start with a digit. Up to 255 characters. |
+    | **Value** | The secret or setting value (up to 64 KiB, no NUL bytes). |
+    | **Secret** | On by default: the value is never shown again and is masked in command output. Turn off for plain settings such as `REGION`. Names or values that look like secrets keep it locked on. |
+
+    Paste `KEY=value` lines into **Name** or click **Import file** to load a `.env` file (up to 50 rows per save).
+  </Step>
+  <Step title="Click Save">
+    Keys appear immediately in the list and are available on the agent's next command.
+  </Step>
+</Steps>
+
+## Provide or mention a key in chat
+
+- **Key request card:** When an agent needs a missing key, it opens a **Key request** card in chat and pauses the turn. Only the person named in **Asked of** can submit values; pick **This chat · 24 h**, **Personal**, or **Shared**, then click **Save and continue**. The value goes straight to Vault and the agent resumes in the same turn.
+- **`$` mention:** Type `$` in the chat composer to pick any **Personal** or **Shared** Vault key (for example `$STRIPE_API_KEY`) without pasting the value.
+- **Pasted-secret guard:** If you paste a raw secret into chat, CloudThinker intercepts it before sending and lets you save it directly to **Personal** or **Shared** Vault.
+
+## How agents receive Vault keys
+
+To prevent ambient secret leaks and package-install hijacking, Vault does **not** broadcast all keys into every shell command. A command receives a Vault key **only** when it is explicitly referenced by one of three rules:
+
+1. **Command text:** the key name appears in the command (for example `$STRIPE_API_KEY`, `${STRIPE_API_KEY}`, or `os.environ["STRIPE_API_KEY"]`).
+2. **Chat `$KEY` mention:** you referenced `$STRIPE_API_KEY` in your chat message.
+3. **Explicit `vault_keys`:** the agent passes `vault_keys: ["STRIPE_API_KEY"]` on a `bash` call for indirect scripts (such as `python3 scripts/check.py`).
+
+Commands that do not reference a Vault key—such as `pip install`, `npm install`, `git`, or `printenv`—receive zero Vault keys.
+
+## Manage Vault from the CLI
+
+You can list, set, and delete Personal or Shared Vault keys from the CloudThinker CLI. Secret values are never printed by `list` or passed as command-line arguments.
+
+<Note>
+A default `cloudthinker login` grants safe read/chat scopes and does **not** grant destructive scopes such as `vault:delete` or overwriting Shared keys. To opt in deliberately, run `cloudthinker auth refresh --scope vault:delete` (or `--scope vault:write`) and approve the added scope in your browser.
+</Note>
+
+<Tabs>
+  <Tab title="macOS / Linux (bash)">
+    ```bash
+    # List Personal and Shared key names (never values)
+    cloudthinker vault list
+    cloudthinker vault list --scope personal --json
+
+    # Set a Personal key from stdin or an environment variable
+    printf '%s' "$STRIPE_API_KEY" | cloudthinker vault set STRIPE_API_KEY --value-stdin
+    cloudthinker vault set STRIPE_API_KEY --from-env STRIPE_API_KEY --scope shared
+
+    # Delete a key (requires vault:delete scope via auth refresh)
+    cloudthinker auth refresh --scope vault:delete
+    cloudthinker vault delete STRIPE_API_KEY --scope personal --yes
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    # List Personal and Shared key names (never values)
+    cloudthinker vault list
+    cloudthinker vault list --scope personal --json
+
+    # Set a Personal key from stdin or an environment variable
+    $env:STRIPE_API_KEY |
+      cloudthinker vault set STRIPE_API_KEY --value-stdin
+    cloudthinker vault set STRIPE_API_KEY `
+      --from-env STRIPE_API_KEY --scope shared
+
+    # Delete a key (requires vault:delete scope via auth refresh)
+    cloudthinker auth refresh --scope vault:delete
+    cloudthinker vault delete STRIPE_API_KEY --scope personal --yes
+    ```
+  </Tab>
+</Tabs>
+
+## Security, limits, and Audit Logs
+
+- **Encryption & redaction:** Values are encrypted at rest with Fernet (AES + HMAC), never returned by any API response or tool call (`ct_vault.list` returns names and metadata only), and scrubbed from command output before the model or chat sees it.
+- **Blocked key names:** Connection-reserved prefixes (`AWS_*`, `GOOGLE_*`, `AZURE_*`, `KUBECONFIG`, `GITHUB_TOKEN`, `GITLAB_TOKEN`, `BITBUCKET_TOKEN`, `CYBER_AUTH*`) and execution-control names (`BASH_ENV`, `LD_*`, `DYLD_*`, `GIT_*`, `NODE_OPTIONS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `PYTHONPATH`, `PIP_INDEX_URL`, `UV_INDEX_URL`, `NPM_CONFIG_*`, `CARGO_TARGET_*`, `HTTP_PROXY`, `HTTPS_PROXY`, `SSL_CERT_FILE`, `OPENSSL_CONF`, etc.) are rejected on write and stripped at injection.
+- **Scope limits:** Up to **500** Shared keys per workspace, **200** Personal keys per member, and **100** Temporary keys per chat. Replacing an existing key is never blocked by the cap.
+- **Fail closed:** If Vault keys cannot be read or decrypted, commands stop with `VAULT_UNAVAILABLE` instead of running with a partial key set.
+- **Audit Logs:** On Scale and Enterprise plans, every Vault change—from the Vault page, chat Key request card, Keep, CLI, or member offboarding—is recorded in [Audit Logs](/guide/security/audit-logs) without exposing key names or values.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="A command can't see a key I saved in Vault">
+    Vault injects only keys referenced in the command text (`$KEY`), mentioned with `$KEY` in your chat message, or passed in `vault_keys`. Mention `$KEY` in chat or reference `$KEY` in the command. If you saved a **Personal** key for a scheduled Automation, move it to **Shared**.
+  </Accordion>
+  <Accordion title="A Temporary key stopped working after 24 hours">
+    Temporary keys expire after 24 hours and never fall back to Personal or Shared. `ct_vault.list` flags expired Temporary keys so the agent can ask for a fresh value, or you can save the key permanently under **Personal** or **Shared**.
+  </Accordion>
+  <Accordion title="The form says 'Ask an Admin to replace'">
+    Developers can add new **Shared** keys, but replacing or deleting an existing Shared key requires the workspace **Admin** role. Save a **Personal** override for your own runs, or ask an Admin to update the Shared key.
+  </Accordion>
+  <Accordion title="The key is reserved or blocked">
+    Cloud and Git tokens belong in [Connections](/guide/connections/overview). Shell, loader, proxy, and package-manager control variables (`LD_*`, `NODE_OPTIONS`, `PIP_INDEX_URL`, etc.) are blocked to prevent command hijacking.
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Connections" icon="plug" href="/guide/connections/overview">
+    Give agents access to your cloud accounts, databases, and tools
+  </Card>
+  <Card title="Approvals" icon="shield-check" href="/guide/approvals/overview">
+    Control which agent actions require approval
+  </Card>
+</CardGroup>
