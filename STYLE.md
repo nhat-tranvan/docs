@@ -115,4 +115,4 @@ Import syntax: `import Snippet from '/snippets/name.mdx';` then `<Snippet />`. R
 
 ## Execution naming
 
-Use **Environments** for the feature and **environment** for a named execution destination. Use **machine** for a connected host and **worker** for its background process. Keep **Run in**, **CloudThinker Cloud**, and existing CLI syntax and URLs. **Allow self-hosted environments** controls customer-hosted execution; it does not disable CloudThinker Cloud.
+Use **Self-hosted Sandboxes** for the feature and **self-hosted sandbox** for one of them, written in full. **Sandboxes** is the settings page that lists CloudThinker Cloud and the self-hosted ones. Don't use **Environments**, **Outposts**, or **Workers** as the feature name. Use **machine** for a connected host and **worker** for its background process. Keep **Run in**, **CloudThinker Cloud**, and existing CLI syntax and URLs. **Allow self-hosted sandboxes** controls customer-hosted execution; it does not disable CloudThinker Cloud.
