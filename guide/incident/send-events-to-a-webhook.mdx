@@ -1,0 +1,182 @@
+---
+title: Send Incident Events to a Webhook
+description: "Send a signed message to your own URL when an incident opens, changes status, or closes, then check that it came from CloudThinker."
+icon: webhook
+---
+
+The **Webhook** outcome sends incident events to a URL you own, such as an n8n workflow or an internal ticketing tool. To send alerts the other way, into Resolve, use a [Custom source](/guide/incident/webhook-integrations/custom-source).
+
+## Prerequisites
+
+- The workspace **Admin** role. See [Roles](/guide/security/roles).
+- A public HTTPS address that accepts a `POST` with a JSON body. Private addresses are refused.
+
+## Add an endpoint
+
+An endpoint is one URL and the events it receives. A workspace can have several.
+
+<Steps>
+  <Step title="Open the Webhook platform">
+    Go to **Resolve → Triggers & Outcomes**, choose the **Outcomes** tab, then select **Webhook**.
+  </Step>
+  <Step title="Click Add endpoint">
+    Enter the **URL**. **Name** is optional and appears in the list instead of the address.
+  </Step>
+  <Step title="Choose the events">
+    Under **Send an event when**, select at least one event. See [Events](#events).
+  </Step>
+  <Step title="Decide whether to include a summary">
+    **Include a summary** is off by default, so an event carries only IDs. Turn it on to add the incident title, severity, status, and link.
+  </Step>
+  <Step title="Save and copy the signing secret">
+    Click **Add endpoint** and copy the secret, which starts with `whsec_`. CloudThinker shows it once.
+  </Step>
+  <Step title="Click Send test">
+    CloudThinker sends a test event to your URL.
+  </Step>
+</Steps>
+
+**Success state:** the test event shows **Delivered** under **Recent events**.
+
+## Events
+
+| Event | `type` in the message | Sent when |
+|---|---|---|
+| **Incident opened** | `incident.opened` | Someone or CloudThinker declares an incident. |
+| **Status changed** | `incident.status_changed` | An incident moves to another status or reopens. |
+| **Incident closed** | `incident.resolved` | An incident is resolved, recovers, is a false alarm, or ends with no cause found. |
+| **Investigation finished** | `investigation.completed` | CloudThinker finishes looking for the cause. |
+| **Fix proposed** | `fix.proposed` | CloudThinker proposes new actions to fix the incident. |
+
+A close sends only **Incident closed**, not **Status changed** as well. The test event has the type `ping` and its `data` is `null`.
+
+## Read the message
+
+This is a closed incident with **Include a summary** on. With it off, `summary` is absent.
+
+```json
+{
+  "id": "0c3f3a52-6a0e-5d0f-9a55-1f7f0f5f2f11",
+  "type": "incident.resolved",
+  "created_at": "2026-12-21T04:41:07.512000Z",
+  "workspace_id": "8d1b6c1e-2f0a-4c39-9d7f-0a4a3f7a9b10",
+  "data": {
+    "id": "5e7c9b14-7a57-4c0e-8f6b-3f0f8b0f6a21",
+    "path": "/v1/workspaces/8d1b6c1e-2f0a-4c39-9d7f-0a4a3f7a9b10/resolve/incidents/5e7c9b14-7a57-4c0e-8f6b-3f0f8b0f6a21",
+    "summary": {
+      "title": "Checkout API returns 5xx",
+      "severity": "high",
+      "status": "RESOLVED",
+      "url": "https://app.cloudthinker.io/resolve/issues/5e7c9b14-7a57-4c0e-8f6b-3f0f8b0f6a21?wsId=8d1b6c1e-2f0a-4c39-9d7f-0a4a3f7a9b10"
+    }
+  }
+}
+```
+
+`data.path` is the incident's path in the [Public API](/guide/api/overview). CloudThinker hides secrets it finds in the title before it sends the event.
+
+- **Drop duplicates:** the same event can arrive more than once. Store `id` and ignore an event you already handled.
+- **Sort by time:** a retried event can arrive after a newer one. Use `created_at`, not the arrival order.
+
+## Check the signature
+
+Each request has a `CloudThinker-Signature` header: `t=<unix time>,v1=<signature>`. The signature is an HMAC-SHA256 of the time, a dot, and the raw request body, with your signing secret as the key. For 24 hours after you replace the secret, the header has two `v1` values. Accept the event if either one matches.
+
+<Tabs>
+  <Tab title="Python">
+```python
+import hashlib
+import hmac
+import time
+
+
+def is_from_cloudthinker(header: str, body: bytes, secret: str) -> bool:
+    parts = [part.split("=", 1) for part in header.split(",")]
+    sent_at = next(value for key, value in parts if key == "t")
+    if abs(time.time() - int(sent_at)) > 300:
+        return False
+    signed = sent_at.encode() + b"." + body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    return any(
+        key == "v1" and hmac.compare_digest(value, expected)
+        for key, value in parts
+    )
+```
+  </Tab>
+  <Tab title="Node.js">
+```javascript
+const crypto = require('crypto');
+
+function isFromCloudThinker(header, body, secret) {
+  const parts = header.split(',').map((part) => part.split('='));
+  const sentAt = parts.find(([key]) => key === 't')[1];
+  if (Math.abs(Date.now() / 1000 - Number(sentAt)) > 300) return false;
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(`${sentAt}.`)
+    .update(body)
+    .digest();
+  return parts.some(([key, value]) => {
+    const received = Buffer.from(value, 'hex');
+    return (
+      key === 'v1' &&
+      received.length === expected.length &&
+      crypto.timingSafeEqual(received, expected)
+    );
+  });
+}
+```
+  </Tab>
+</Tabs>
+
+Pass the raw body, before any JSON parsing. A body that was parsed and written again no longer matches.
+
+## Receive events in n8n
+
+<Steps>
+  <Step title="Add a Webhook node">
+    Set **HTTP Method** to `POST` and turn on **Raw Body** in the node's options.
+  </Step>
+  <Step title="Add the endpoint in Resolve">
+    Activate the workflow, copy the node's **Production URL**, and use it as the endpoint's **URL**.
+  </Step>
+  <Step title="Check the signature">
+    Add a **Code** node that runs the Node.js check above on the raw body, stops the workflow when it returns `false`, and otherwise returns the parsed event. A self-hosted n8n must allow the built-in `crypto` module.
+  </Step>
+  <Step title="Act on the event type">
+    Add a **Switch** node on the event's `type`. For example, close your ticket on `incident.resolved`.
+  </Step>
+</Steps>
+
+## Fix failed events
+
+Answer with a `2xx` status within 10 seconds. CloudThinker treats any other answer, including a redirect, as a failure and tries the event again, up to 8 times over about a day.
+
+Open **Details** on an endpoint to see its last 20 events. After a failure, click **Send again** when your system is ready. When five events in a row use up all their tries, CloudThinker turns the endpoint off. Fix your system, then click **Turn on**.
+
+To replace the signing secret, open the endpoint's **⋯** menu and choose **New signing secret**. The previous secret keeps working for 24 hours.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="The URL is refused">
+    **Cause:** the address isn't public HTTPS, or it contains a username or password. **Fix:** use a public `https://` address with no sign-in details in it.
+  </Accordion>
+  <Accordion title="The signature never matches">
+    **Cause:** your code signs parsed JSON, or uses an old secret. **Fix:** sign the raw body, and use the full secret including `whsec_`.
+  </Accordion>
+  <Accordion title="Add endpoint is missing">
+    **Cause:** your role can only view webhooks. **Fix:** ask a workspace Admin.
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Set up other outcomes" icon="arrows-rotate" href="/guide/incident/triggers-and-outcomes">
+    Send incident work to Slack, Jira, GitHub, and more.
+  </Card>
+  <Card title="Use the Public API" icon="code" href="/guide/api/overview">
+    Read the full incident with the path in each event.
+  </Card>
+</CardGroup>
