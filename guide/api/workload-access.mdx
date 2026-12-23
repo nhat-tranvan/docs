@@ -65,7 +65,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
     If you set **Subject**, copy it from a real token. GitHub uses `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/BRANCH` for repositories created after July 15, 2026, and `repo:OWNER/REPO:ref:refs/heads/BRANCH` for older ones that haven't opted in.
 
-    The job needs `id-token: write` to request an OIDC token. Request a new JWT for each exchange. This example expects `resolve.read` in **Allowed actions**:
+    The job needs `id-token: write` to request an OIDC token. Request a new JWT for each exchange:
 
     ```yaml .github/workflows/cloudthinker.yml
     name: CloudThinker
@@ -77,7 +77,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
       id-token: write
       contents: read
     env:
-      WORKSPACE_ID: <workspace-id>
+      CT_AUDIENCE: urn:cloudthinker:workspace:<workspace-id>
       CT_TOKEN_URL: <token URL from CI setup>
 
     jobs:
@@ -87,7 +87,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
           - name: Get a CloudThinker token
             run: |
               JWT=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=urn:cloudthinker:workspace:$WORKSPACE_ID" | jq -r .value)
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$CT_AUDIENCE" | jq -r .value)
               echo "::add-mask::$JWT"
               TOKEN=$(curl -sSf "$CT_TOKEN_URL" \
                 -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
@@ -97,7 +97,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
           - name: Call CloudThinker
             run: |
               curl -sSf -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-                "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals?limit=1" | jq .
+                https://app.cloudthinker.io/api/public/v1/token | jq '{role, workspace_ids, expires_at}'
     ```
   </Tab>
   <Tab title="GitLab CI">
@@ -117,18 +117,17 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
     Every new trust pins the numeric **Group ID**, for the same reason as a GitHub **Owner ID**. Older trusts saved with only the group path keep working and show a warning until you add **Group ID** with **Edit trust**.
 
-    GitLab sets the ID token's expiry to the job's timeout (or 5 minutes if no timeout is set), and CloudThinker refuses a JWT that lives longer than one hour. Keep the job's `timeout` at one hour or less. This example expects `resolve.read` in **Allowed actions**:
+    GitLab sets the ID token's expiry to the job's timeout (or 5 minutes if no timeout is set), and CloudThinker refuses a JWT that lives longer than one hour. Keep the job's `timeout` at one hour or less:
 
     ```yaml .gitlab-ci.yml
     cloudthinker:
       image: alpine:3.20
       timeout: 30m
       variables:
-        WORKSPACE_ID: <workspace-id>
         CT_TOKEN_URL: <token URL from CI setup>
       id_tokens:
         CLOUDTHINKER_ID_TOKEN:
-          aud: urn:cloudthinker:workspace:$WORKSPACE_ID
+          aud: urn:cloudthinker:workspace:<workspace-id>
       before_script:
         - apk add --no-cache curl jq
       script:
@@ -138,7 +137,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
           --data-urlencode "assertion=$CLOUDTHINKER_ID_TOKEN" | jq -r .access_token)
         - >
           curl -sSf -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
-          "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals?limit=1" | jq .
+          https://app.cloudthinker.io/api/public/v1/token | jq '{role, workspace_ids, expires_at}'
     ```
   </Tab>
   <Tab title="Kubernetes">
@@ -152,7 +151,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
     Leave **Signing keys** blank when the cluster publishes its discovery document and keys over public HTTPS on the issuer's own host. If you paste keys, paste them again with **Edit trust** after the cluster rotates its signing keys.
 
-    Mount a projected service account token with your workspace audience. `expirationSeconds` must be between 600, the Kubernetes minimum, and 3600. This example expects `resolve.read` in **Allowed actions**:
+    Mount a projected service account token with your workspace audience. `expirationSeconds` must be between 600, the Kubernetes minimum, and 3600:
 
     ```yaml cloudthinker-job.yaml
     apiVersion: batch/v1
@@ -170,8 +169,6 @@ An optional field left blank matches anything, so fill in as much as you know. G
             - name: job
               image: alpine:3.20
               env:
-                - name: WORKSPACE_ID
-                  value: <workspace-id>
                 - name: CT_TOKEN_URL
                   value: <token URL from CI setup>
               command:
@@ -183,7 +180,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
                     -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
                     --data-urlencode assertion@/var/run/secrets/cloudthinker/token | jq -r .access_token)
                   curl -sSf -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-                    "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals?limit=1" | jq .
+                    https://app.cloudthinker.io/api/public/v1/token | jq '{role, workspace_ids, expires_at}'
               volumeMounts:
                 - name: cloudthinker-token
                   mountPath: /var/run/secrets/cloudthinker
@@ -204,7 +201,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
 AWS, Google Cloud and Azure are coming soon and aren't available in the provider picker yet.
 
-**Success state:** the job prints the JSON response (`HTTP 200`), and the trust's **Last exchange** reads `Succeeded`.
+**Success state:** the job prints the service account's `role` and your workspace ID, and the trust's **Last exchange** reads `Succeeded`.
 
 ## The token exchange
 
@@ -230,7 +227,7 @@ A `ct_wit_` token works in one workspace and can call only the operations allowe
 
 ### Allowed actions
 
-Every new trust must select at least one action under **Allowed actions**; this narrows access and can't exceed the service account's role. Any operation outside the selected actions — including `GET /v1/token` — returns `403` `permission_missing`. Older trusts saved with **All actions allowed by role (legacy)** keep working until you narrow them with **Edit trust**; once narrowed, a trust can't be widened back to all actions.
+Every new trust must select at least one action under **Allowed actions**; this narrows access and can't exceed the service account's role. Any workspace operation outside the selected actions returns `403` `permission_missing` (`GET /v1/token` always works so a token can read its own metadata). Older trusts saved with **All actions allowed by role (legacy)** keep working until you narrow them with **Edit trust**; once narrowed, a trust can't be widened back to all actions.
 
 | Action | What it allows | Operations | Lowest role | Allowed on PR/MR trusts |
 | --- | --- | --- | --- | --- |
@@ -269,11 +266,11 @@ CloudThinker answers `202` with `{"id": "<signal-id>", "deduplicated": false}`. 
 
 ### Legacy unrestricted trusts
 
-Older trusts saved before **Allowed actions** became required can still call any Public API operation allowed by their service account's role, including `GET /v1/token`. Each row below gives the lowest role that allows the operation; a higher role allows it too.
+Older trusts saved before **Allowed actions** became required can still call any Public API operation allowed by their service account's role. Each row below gives the lowest role that allows the operation; a higher role allows it too.
 
 | Area | What the token can do | Operations | Lowest role |
 | --- | --- | --- | --- |
-| Token | Read its own role, permissions, workspace and expiry (legacy unrestricted trusts only) | `token.get` | Any |
+| Token | Read its own role, permissions, workspace and expiry | `token.get` | Any |
 | Chat | List and read past conversations | `chat.conversations.list`, `chat.transcripts.get` | Viewer |
 | Chat | Ask CloudThinker: start, list, read and cancel agent runs | `chat.runs.create`, `chat.runs.list`, `chat.runs.get`, `chat.runs.cancel` | Developer |
 | Resolve | Read incidents, their investigations, verdicts, fixes and signals | `resolve.incidents.list`, `resolve.incidents.get`, `resolve.incidents.investigation`, `resolve.incidents.get_investigation`, `resolve.incidents.verdict`, `resolve.incidents.signals`, `resolve.fixes.list`, `resolve.fixes.get`, `resolve.signals.list`, `resolve.signals.get` | Viewer |
@@ -360,9 +357,9 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
     **Fix:** exchange a new JWT for a new token.
   </Accordion>
   <Accordion title="An API call returns 403 permission_missing">
-    **Cause:** the operation isn't included in the trust's **Allowed actions**, or the trust's service account role doesn't allow it. `GET /api/public/v1/token` is also refused for every trust with explicit **Allowed actions**.
+    **Cause:** the operation isn't included in the trust's **Allowed actions**, or the trust's service account role doesn't allow it.
 
-    **Fix:** check [Allowed actions](#allowed-actions) and add the required action with **Edit trust**, or raise the service account's role in **Settings → Workspace → Access → Service accounts**. To test a trust, call an operation inside its selected actions instead of `GET /v1/token`.
+    **Fix:** check [Allowed actions](#allowed-actions) and add the required action with **Edit trust**, or raise the service account's role in **Settings → Workspace → Access → Service accounts**.
   </Accordion>
   <Accordion title="Saving the trust fails with Issuer verification failed">
     **Cause:** CloudThinker couldn't read the issuer's discovery document over HTTPS, or its keys aren't RS256 keys on the issuer's own host.
