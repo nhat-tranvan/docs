@@ -8,7 +8,7 @@ A GitHub Actions job, a GitLab CI job or a Kubernetes pod can trade the OIDC tok
 
 ## How it works
 
-1. A workspace Admin saves a **workload trust**: which repository, project or pod may sign in, which service account it acts as, and optionally which **Allowed actions** it can run.
+1. A workspace Admin saves a **workload trust**: which repository, project or pod may sign in, which service account it acts as, and which **Allowed actions** it can run.
 2. The job asks its platform for an OIDC token (a signed JWT) whose audience is `urn:cloudthinker:workspace:<workspace-id>`.
 3. The job sends that JWT to CloudThinker's token URL. CloudThinker checks the signature, issuer, audience, expiry and claims against the trust, then returns a token that starts with `ct_wit_` and lives 15 minutes at most.
 4. The job calls the API with the `ct_wit_` token as a bearer. It acts as the trust's service account, within that account's role and the trust's **Allowed actions**.
@@ -36,7 +36,7 @@ A GitHub Actions job, a GitLab CI job or a Kubernetes pod can trade the OIDC tok
     Fill in the provider's fields. See [Set up your provider](#set-up-your-provider) for what each one matches.
   </Step>
   <Step title="Choose the account, actions and lifetime">
-    Under **Service account**, keep **Create a new service account** and enter a **New account name**, or pick an existing account. Pick the **Workspace resource role** the job needs: **Viewer**, **Developer** or **Admin**. Under **Allowed actions**, keep **All actions allowed by role** or pick **Restrict to selected actions** to narrow what tokens from this trust can call. Set **Maximum token lifetime (seconds)** between 60 and 900; the default is 600.
+    Under **Service account**, keep **Create a new service account** and enter a **New account name**, or pick an existing account. Pick the **Workspace resource role** the job needs: **Viewer**, **Developer** or **Admin**. Under **Allowed actions**, select at least one action this trust may call. Set **Maximum token lifetime (seconds)** between 60 and 900; the default is 600.
   </Step>
   <Step title="Review and save">
     Click **Review trust**. **Review workload trust** shows the **Audience**, **Allowed actions** and **Expected claims** a token must carry. Click **Verify and save trust**. CloudThinker checks that it can read the issuer's signing keys (or validates pasted signing keys) before it saves.
@@ -54,18 +54,18 @@ An optional field left blank matches anything, so fill in as much as you know. G
     | Field | What to enter |
     | --- | --- |
     | **GitHub owner** | The organization or user that owns the repository, such as `my-org`. |
+    | **Owner ID** | Required for new trusts. Run `curl -s https://api.github.com/users/<owner> \| jq .id`. It survives renames. |
     | **Repository (optional)** | The repository name. Blank matches every repository of the owner. |
-    | **Branch or tag (optional)** | The full ref, such as `refs/heads/main` or `refs/tags/v1.0.0`. Blank matches any branch or tag; leave it blank for `pull_request` trusts. |
-    | **Allowed events** | `push`, `workflow_dispatch`, `schedule` or `pull_request`. `pull_request` is accepted when **Allowed actions** is restricted to MR-safe actions (`review.land_result`, `connections.read`). `pull_request_target` never matches. |
-    | **Owner ID (optional)** | The `id` from `https://api.github.com/users/<owner>`. It survives renames. |
-    | **Repository ID (optional)** | The `id` from `https://api.github.com/repos/<owner>/<repo>`. |
+    | **Repository ID (optional)** | Run `curl -s https://api.github.com/repos/<owner>/<repo> \| jq .id`. |
+    | **Branch or tag (optional)** | A full ref or `*` pattern (up to four `*`), such as `refs/heads/main`, `refs/heads/release/*` or `refs/tags/v*`. Blank matches any branch or tag; leave it blank for `pull_request` trusts and don't enter only `*`. |
+    | **Allowed events** | Any of `push`, `workflow_dispatch`, `schedule`, `release`, `deployment` and `pull_request`. `pull_request` requires **Allowed actions** to contain only MR-safe actions (`review.land_result`, `connections.read`, `cyber.audits.run`, `cyber.read`, `resolve.read`). `pull_request_target` never matches. |
     | **Advanced options → Subject (optional)** | The token's exact `sub` claim. Blank skips this check. |
 
-    Fill in **Owner ID**. A trust on the owner name alone warns you: if that owner is renamed or deleted, someone else can register the name and their jobs would match.
+    Every new trust pins the numeric **Owner ID**, so a renamed or deleted org can't be re-registered to match your rule. Older trusts saved with only the owner name keep working and show a warning until you add **Owner ID** with **Edit trust**.
 
     If you set **Subject**, copy it from a real token. GitHub uses `repo:OWNER@OWNER-ID/REPO@REPO-ID:ref:refs/heads/BRANCH` for repositories created after July 15, 2026, and `repo:OWNER/REPO:ref:refs/heads/BRANCH` for older ones that haven't opted in.
 
-    The job needs `id-token: write` to request an OIDC token. Request a new JWT for each exchange:
+    The job needs `id-token: write` to request an OIDC token. Request a new JWT for each exchange. This example expects `resolve.read` in **Allowed actions**:
 
     ```yaml .github/workflows/cloudthinker.yml
     name: CloudThinker
@@ -77,7 +77,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
       id-token: write
       contents: read
     env:
-      CT_AUDIENCE: urn:cloudthinker:workspace:<workspace-id>
+      WORKSPACE_ID: <workspace-id>
       CT_TOKEN_URL: <token URL from CI setup>
 
     jobs:
@@ -87,16 +87,17 @@ An optional field left blank matches anything, so fill in as much as you know. G
           - name: Get a CloudThinker token
             run: |
               JWT=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$CT_AUDIENCE" | jq -r .value)
+                "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=urn:cloudthinker:workspace:$WORKSPACE_ID" | jq -r .value)
+              echo "::add-mask::$JWT"
               TOKEN=$(curl -sSf "$CT_TOKEN_URL" \
                 -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
-                -d assertion="$JWT" | jq -r .access_token)
+                --data-urlencode "assertion=$JWT" | jq -r .access_token)
               echo "::add-mask::$TOKEN"
               echo "CLOUDTHINKER_TOKEN=$TOKEN" >> "$GITHUB_ENV"
           - name: Call CloudThinker
             run: |
               curl -sSf -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-                https://app.cloudthinker.io/api/public/v1/token | jq '{role, workspace_ids, expires_at}'
+                "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals?limit=1" | jq .
     ```
   </Tab>
   <Tab title="GitLab CI">
@@ -104,39 +105,40 @@ An optional field left blank matches anything, so fill in as much as you know. G
     | --- | --- |
     | **GitLab URL** | Your GitLab URL, such as `https://gitlab.com`. |
     | **Group** | The group or user path, such as `my-group/my-subgroup`. |
+    | **Group ID** | Required for new trusts. Shown on the group overview page, or run `curl -s <gitlab-url>/api/v4/groups/<url-encoded-group> \| jq .id`. It survives renames. |
     | **Project (optional)** | The project name. Blank matches every project directly in the group, not in its subgroups. |
-    | **Branch or tag (optional)** | The short name, such as `main`. Blank matches any branch or tag. |
+    | **Project ID (optional)** | Shown on the project's overview page. |
+    | **Branch or tag (optional)** | An exact name or `*` pattern (up to four `*`), such as `main`, `release/*` or `v*`. Blank matches any branch or tag; don't enter only `*`. |
     | **Ref type** | **Branch or tag**, **Branch** or **Tag**. |
     | **Protected branches and tags only** | On by default. Leave it on so only protected refs match. |
-    | **Allowed pipeline sources** | Any of `push`, `web`, `schedule`, `api`, `trigger`, `pipeline`, `parent_pipeline` and `merge_request_event`. `merge_request_event` is accepted when **Allowed actions** is restricted to MR-safe actions (`review.land_result`, `connections.read`). |
-    | **Group ID (optional)** | Shown on the group's overview page. It survives renames. |
-    | **Project ID (optional)** | Shown on the project's overview page. |
+    | **Allowed pipeline sources** | Any of `push`, `web`, `schedule`, `api`, `trigger`, `pipeline`, `parent_pipeline` and `merge_request_event`. `merge_request_event` requires **Allowed actions** to contain only MR-safe actions (`review.land_result`, `connections.read`, `cyber.audits.run`, `cyber.read`, `resolve.read`). |
     | **Signing keys (optional)** | Only for a private GitLab instance CloudThinker can't reach over public HTTPS: paste the JSON from `/oauth/discovery/keys`. Include both old and new keys during rotation. |
     | **Advanced options → Subject (optional)** | The token's exact `sub` claim, by default `project_path:my-group/my-project:ref_type:branch:ref:main`. Blank skips this check. |
 
-    Fill in **Group ID**. A trust on the group path alone warns you, for the same reason as a GitHub owner name.
+    Every new trust pins the numeric **Group ID**, for the same reason as a GitHub **Owner ID**. Older trusts saved with only the group path keep working and show a warning until you add **Group ID** with **Edit trust**.
 
-    GitLab sets the ID token's expiry to the job's timeout, and CloudThinker refuses a JWT that lives longer than one hour. Set the job's `timeout` to one hour or less:
+    GitLab sets the ID token's expiry to the job's timeout (or 5 minutes if no timeout is set), and CloudThinker refuses a JWT that lives longer than one hour. Keep the job's `timeout` at one hour or less. This example expects `resolve.read` in **Allowed actions**:
 
     ```yaml .gitlab-ci.yml
     cloudthinker:
       image: alpine:3.20
       timeout: 30m
       variables:
+        WORKSPACE_ID: <workspace-id>
         CT_TOKEN_URL: <token URL from CI setup>
       id_tokens:
         CLOUDTHINKER_ID_TOKEN:
-          aud: urn:cloudthinker:workspace:<workspace-id>
+          aud: urn:cloudthinker:workspace:$WORKSPACE_ID
       before_script:
         - apk add --no-cache curl jq
       script:
         - >
           export CLOUDTHINKER_TOKEN=$(curl -sSf "$CT_TOKEN_URL"
           -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer
-          -d assertion="$CLOUDTHINKER_ID_TOKEN" | jq -r .access_token)
+          --data-urlencode "assertion=$CLOUDTHINKER_ID_TOKEN" | jq -r .access_token)
         - >
           curl -sSf -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
-          https://app.cloudthinker.io/api/public/v1/token | jq '{role, workspace_ids, expires_at}'
+          "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals?limit=1" | jq .
     ```
   </Tab>
   <Tab title="Kubernetes">
@@ -150,7 +152,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
     Leave **Signing keys** blank when the cluster publishes its discovery document and keys over public HTTPS on the issuer's own host. If you paste keys, paste them again with **Edit trust** after the cluster rotates its signing keys.
 
-    Mount a projected service account token with your workspace audience. `expirationSeconds` must be between 600, the Kubernetes minimum, and 3600:
+    Mount a projected service account token with your workspace audience. `expirationSeconds` must be between 600, the Kubernetes minimum, and 3600. This example expects `resolve.read` in **Allowed actions**:
 
     ```yaml cloudthinker-job.yaml
     apiVersion: batch/v1
@@ -168,6 +170,8 @@ An optional field left blank matches anything, so fill in as much as you know. G
             - name: job
               image: alpine:3.20
               env:
+                - name: WORKSPACE_ID
+                  value: <workspace-id>
                 - name: CT_TOKEN_URL
                   value: <token URL from CI setup>
               command:
@@ -179,7 +183,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
                     -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
                     --data-urlencode assertion@/var/run/secrets/cloudthinker/token | jq -r .access_token)
                   curl -sSf -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-                    https://app.cloudthinker.io/api/public/v1/token | jq '{role, workspace_ids, expires_at}'
+                    "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals?limit=1" | jq .
               volumeMounts:
                 - name: cloudthinker-token
                   mountPath: /var/run/secrets/cloudthinker
@@ -200,7 +204,7 @@ An optional field left blank matches anything, so fill in as much as you know. G
 
 AWS, Google Cloud and Azure are coming soon and aren't available in the provider picker yet.
 
-**Success state:** the job prints the service account's `role` and your workspace ID, and the trust's **Last exchange** reads `Succeeded`.
+**Success state:** the job prints the JSON response (`HTTP 200`), and the trust's **Last exchange** reads `Succeeded`.
 
 ## The token exchange
 
@@ -222,21 +226,64 @@ CloudThinker accepts each JWT once, so a second exchange of the same JWT is refu
 
 ## What a workload token can do
 
-A `ct_wit_` token works in one workspace and can do what its service account's current role allows, checked on every call. If the trust sets **Allowed actions**, the token is further limited to the operations for those actions. A workspace token on the same account can do the same, except start a Code Audit from CI or run restricted pipeline actions, which require a workload token. `GET /v1/token` lists the token's `permissions` when **Allowed actions** is set to **All actions allowed by role**. Each row gives the lowest role that allows it; a higher role allows it too.
+A `ct_wit_` token works in one workspace and can call only the operations allowed by **both** its trust's **Allowed actions** and its service account's current role, checked on every call. Starting a Code Audit from CI or running restricted pipeline actions requires a workload token.
+
+### Allowed actions
+
+Every new trust must select at least one action under **Allowed actions**; this narrows access and can't exceed the service account's role. Any operation outside the selected actions — including `GET /v1/token` — returns `403` `permission_missing`. Older trusts saved with **All actions allowed by role (legacy)** keep working until you narrow them with **Edit trust**; once narrowed, a trust can't be widened back to all actions.
+
+| Action | What it allows | Operations | Lowest role | Allowed on PR/MR trusts |
+| --- | --- | --- | --- | --- |
+| `review.land_result` | Report review auto-land results from a CI pipeline | `review.land_result` | Any | Yes |
+| `infra.revert` | Trigger an infra revert from a CI pipeline | `infra.revert` | Any | No |
+| `connections.read` | Read connection data through direct connection execution | `connections.targets.list`, `connections.reads.create`, `connections.executions.get`, `connections.executions.cancel` | Viewer | Yes |
+| `connections.write` | Request or resume writes through direct connection execution | `connections.writes.create`, `connections.writes.resume` | Admin | No |
+| `resolve.signals.create` | Send Resolve deploy and change signals from CI without **Admin** | `resolve.signals.create` | Developer | No |
+| `resolve.read` | Read Resolve signals, incidents, investigations, verdicts and fixes | `resolve.signals.list`, `resolve.signals.get`, `resolve.incidents.list`, `resolve.incidents.get`, `resolve.incidents.investigation`, `resolve.incidents.get_investigation`, `resolve.incidents.verdict`, `resolve.incidents.signals`, `resolve.fixes.list`, `resolve.fixes.get` | Viewer | Yes |
+| `cyber.audits.run` | Start and poll source-only Code Audits from CI; see [Start a Code Audit from CI](/guide/api/ci-code-audits) | `cyber.audits.create`, `cyber.audits.get` | Developer (`get`: Viewer) | Yes |
+| `cyber.read` | Read Cyber pentest apps, findings, audited branches and audit runs | `cyber.apps.list`, `cyber.apps.get`, `cyber.findings.list`, `cyber.findings.get`, `cyber.branches.list`, `cyber.branches.get`, `cyber.branches.findings`, `cyber.audits.get` | Viewer | Yes |
+| `chat.runs` | Start, read and cancel headless agent chat runs | `chat.runs.create`, `chat.runs.list`, `chat.runs.get`, `chat.runs.cancel`, `chat.conversations.list`, `chat.transcripts.get` | Developer (`conversations`/`transcripts`: Viewer) | No |
+
+Trusts that allow `pull_request` (GitHub Actions) or `merge_request_event` (GitLab CI) must select only MR-safe actions (`review.land_result`, `connections.read`, `cyber.audits.run`, `cyber.read`, `resolve.read`).
+
+### Send a deploy signal to Resolve
+
+A CI job can report deployments to Resolve with a **Developer** service account and **Allowed actions** set to `resolve.signals.create` — no **Admin** role required. Send a unique `Idempotency-Key` header per request and a `dedup_key` to merge retries of the same deployment:
+
+```bash
+curl -sS -X POST "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/resolve/signals" \
+  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: deploy-${GITHUB_RUN_ID}" \
+  -d '{
+    "source": "ci",
+    "type": "deploy",
+    "title": "Deployed api to production",
+    "severity": "info",
+    "occurred_at": "2026-12-23T12:00:00Z",
+    "dedup_key": "deploy-api-prod-v1.4.0"
+  }'
+```
+
+CloudThinker answers `202` with `{"id": "<signal-id>", "deduplicated": false}`. Sending the same `dedup_key` again with a new `Idempotency-Key` returns the same `id` with `"deduplicated": true`.
+
+### Legacy unrestricted trusts
+
+Older trusts saved before **Allowed actions** became required can still call any Public API operation allowed by their service account's role, including `GET /v1/token`. Each row below gives the lowest role that allows the operation; a higher role allows it too.
 
 | Area | What the token can do | Operations | Lowest role |
 | --- | --- | --- | --- |
-| Token | Read its own role, permissions, workspace and expiry | `token.get` | Any |
+| Token | Read its own role, permissions, workspace and expiry (legacy unrestricted trusts only) | `token.get` | Any |
 | Chat | List and read past conversations | `chat.conversations.list`, `chat.transcripts.get` | Viewer |
 | Chat | Ask CloudThinker: start, list, read and cancel agent runs | `chat.runs.create`, `chat.runs.list`, `chat.runs.get`, `chat.runs.cancel` | Developer |
-| Resolve | Read incidents, their investigations, verdicts and source alerts | `resolve.incidents.list`, `resolve.incidents.get`, `resolve.incidents.investigation`, `resolve.incidents.get_investigation`, `resolve.incidents.verdict`, `resolve.incidents.signals` | Viewer |
-| Resolve | Read fixes and production events | `resolve.fixes.list`, `resolve.fixes.get`, `resolve.signals.list`, `resolve.signals.get` | Viewer |
-| Resolve | Send a signal, change an incident's status or severity, start or cancel an investigation, mark a fix done or dismissed | `resolve.signals.create`, `resolve.incidents.update`, `resolve.incidents.investigate`, `resolve.incidents.cancel_investigation`, `resolve.fixes.done`, `resolve.fixes.dismiss` | Admin |
+| Resolve | Read incidents, their investigations, verdicts, fixes and signals | `resolve.incidents.list`, `resolve.incidents.get`, `resolve.incidents.investigation`, `resolve.incidents.get_investigation`, `resolve.incidents.verdict`, `resolve.incidents.signals`, `resolve.fixes.list`, `resolve.fixes.get`, `resolve.signals.list`, `resolve.signals.get` | Viewer |
+| Resolve | Send a deploy or change signal | `resolve.signals.create` | Developer |
+| Resolve | Change an incident's status or severity, start or cancel an investigation, mark a fix done or dismissed | `resolve.incidents.update`, `resolve.incidents.investigate`, `resolve.incidents.cancel_investigation`, `resolve.fixes.done`, `resolve.fixes.dismiss` | Admin |
 | Review | Read reviews, Review Issues, and releases with their risk status | `review.reviews.list`, `review.reviews.get`, `review.issues.list`, `review.issues.get`, `review.releases.list`, `review.releases.get` | Viewer |
 | Review | Run a review again on the latest commit | `review.reviews.run` | Developer |
 | Optimize | Read the cost overview and Optimize Issues | `optimize.overview.get`, `optimize.issues.list`, `optimize.issues.get` | Viewer |
 | Cyber | Read pentest apps and findings, audited branches and code audit runs | `cyber.apps.list`, `cyber.apps.get`, `cyber.findings.list`, `cyber.findings.get`, `cyber.branches.list`, `cyber.branches.get`, `cyber.branches.findings`, `cyber.audits.get` | Viewer |
-| Cyber | Start a source-only Code Audit of the tag the job runs for. GitHub Actions and GitLab CI only; see [Start a Code Audit from CI](/guide/api/ci-code-audits). | `cyber.audits.create` | Developer |
+| Cyber | Start a source-only Code Audit of the tag, branch or pull/merge request the job runs for. GitHub Actions and GitLab CI only; see [Start a Code Audit from CI](/guide/api/ci-code-audits). | `cyber.audits.create` | Developer |
 | Connections | List execution targets, run direct read-only scripts against workspace connections, and read or cancel executions | `connections.targets.list`, `connections.reads.create`, `connections.executions.get`, `connections.executions.cancel` | Viewer |
 | Connections | Request a direct write script against workspace connections, or resume an approved write | `connections.writes.create`, `connections.writes.resume` | Admin |
 | Workspace | List agents and connections, and read a connection's status | `workspace.agents.list`, `workspace.connections.list`, `workspace.connections.get` | Viewer |
@@ -247,19 +294,6 @@ A `ct_wit_` token works in one workspace and can do what its service account's c
 | Events | List event endpoints, their deliveries and retained events | `events.endpoints.list`, `events.endpoints.get`, `events.endpoints.deliveries`, `events.events.list` | Viewer |
 | Events | Create, update, delete and test endpoints, rotate their secret, retry a delivery | `events.endpoints.create`, `events.endpoints.update`, `events.endpoints.delete`, `events.endpoints.test`, `events.endpoints.rotate_secret`, `events.endpoints.retry_delivery` | Admin |
 | Guardrails | List, read, add, update and delete custom masking patterns | `guardrails.patterns.list`, `guardrails.patterns.get`, `guardrails.patterns.create`, `guardrails.patterns.update`, `guardrails.patterns.delete` | Admin |
-
-### Allowed actions
-
-By default, **Allowed actions** is **All actions allowed by role**. Choose **Restrict to selected actions** to limit tokens from a trust to one or more actions; this narrows access and can't exceed the service account's role. When a trust restricts **Allowed actions**, every other operation — including `GET /v1/token` — returns `403` `permission_missing`.
-
-| Action | What it allows | Operations | Allowed on PR/MR trusts |
-| --- | --- | --- | --- |
-| `review.land_result` | Report review auto-land results from a CI pipeline | `review.land_result` | Yes |
-| `infra.revert` | Trigger an infra revert from a CI pipeline | `infra.revert` | No |
-| `connections.read` | Read connection data through direct connection execution | `connections.targets.list`, `connections.reads.create`, `connections.executions.get`, `connections.executions.cancel` | Yes |
-| `connections.write` | Request or resume writes through direct connection execution | `connections.writes.create`, `connections.writes.resume` | No |
-
-Trusts that allow `pull_request` (GitHub Actions) or `merge_request_event` (GitLab CI) must restrict **Allowed actions** to MR-safe actions (`review.land_result`, `connections.read`).
 
 Each endpoint page in the [API Reference](/api-reference/token/get) shows the request and response. A workload token can't:
 
@@ -288,7 +322,7 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
   <Accordion title="claim_mismatch or event_not_allowed">
     **Cause:** the job matched the trust's owner, group or service account, but not its branch, tag, ref type, protection or subject (`claim_mismatch`), or it ran from an event or pipeline source the trust doesn't allow, or a pull/merge request trust didn't restrict **Allowed actions** to MR-safe actions (`event_not_allowed`).
 
-    **Fix:** compare the trust's **Expected claims** with the job. A GitHub `pull_request` or GitLab `merge_request_event` job matches only when the trust allows that event and restricts **Allowed actions** to MR-safe actions (`review.land_result`, `connections.read`); `pull_request_target` never matches. A GitHub **Branch or tag** needs the full ref, such as `refs/heads/main`. A GitLab job on an unprotected branch matches only with **Protected branches and tags only** off.
+    **Fix:** compare the trust's **Expected claims** with the job. A GitHub `pull_request` or GitLab `merge_request_event` job matches only when the trust allows that event and selects only MR-safe actions (`review.land_result`, `connections.read`, `cyber.audits.run`, `cyber.read`, `resolve.read`); `pull_request_target` never matches. A GitHub **Branch or tag** needs a full ref or `*` pattern such as `refs/heads/main`, `refs/heads/release/*` or `refs/tags/v*` (at most four `*`, never `*` alone). A GitLab job on an unprotected branch matches only with **Protected branches and tags only** off.
   </Accordion>
   <Accordion title="jti_reused">
     **Cause:** the same JWT was exchanged twice. Each JWT works once.
@@ -321,9 +355,14 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
     **Fix:** check the audience's workspace ID. If it's right and the **OIDC** tab is missing on your self-hosted instance, contact CloudThinker.
   </Accordion>
   <Accordion title="An API call returns 401 after the exchange worked">
-    **Cause:** the `ct_wit_` token expired, or the trust was edited, disabled or deleted after it was issued.
+    **Cause:** the `ct_wit_` token expired (a token lives no longer than the platform's JWT), or the trust was edited, disabled or deleted after it was issued.
 
     **Fix:** exchange a new JWT for a new token.
+  </Accordion>
+  <Accordion title="An API call returns 403 permission_missing">
+    **Cause:** the operation isn't included in the trust's **Allowed actions**, or the trust's service account role doesn't allow it. `GET /api/public/v1/token` is also refused for every trust with explicit **Allowed actions**.
+
+    **Fix:** check [Allowed actions](#allowed-actions) and add the required action with **Edit trust**, or raise the service account's role in **Settings → Workspace → Access → Service accounts**. To test a trust, call an operation inside its selected actions instead of `GET /v1/token`.
   </Accordion>
   <Accordion title="Saving the trust fails with Issuer verification failed">
     **Cause:** CloudThinker couldn't read the issuer's discovery document over HTTPS, or its keys aren't RS256 keys on the issuer's own host.
@@ -358,9 +397,9 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
 
 ## Keep workloads safe
 
-- Pin the identity with IDs: **Owner ID** or **Group ID**, plus a repository or project, and a UID for Kubernetes.
-- Limit refs: set **Branch or tag**, and keep **Protected branches and tags only** on in GitLab.
-- Narrow **Allowed actions** when a workload only needs specific actions, and give each trust its own service account with the lowest role it needs, so disabling one stops one workload.
+- Pin the identity with IDs: new GitHub and GitLab trusts require **Owner ID** or **Group ID**; also set a repository or project, and a UID for Kubernetes.
+- Limit refs: set **Branch or tag** (exact ref or `*` pattern such as `refs/tags/v*` or `release/*`), and keep **Protected branches and tags only** on in GitLab for release or deploy trusts.
+- Select only the **Allowed actions** the workload needs, and give each trust its own service account with the lowest role it needs, so disabling one stops one workload.
 - Mask the `ct_wit_` token in logs, as the GitHub snippet does with `::add-mask::`, and never print the JWT.
 
 ## Related
@@ -373,6 +412,6 @@ A refused exchange returns `{"error": "...", "error_description": "<reason>"}`. 
     Call CloudThinker from a pipeline.
   </Card>
   <Card title="Start a Code Audit from CI" icon="code" href="/guide/api/ci-code-audits">
-    Audit a release tag's source from GitHub Actions or GitLab CI.
+    Audit a tag, branch or pull/merge request from GitHub Actions or GitLab CI.
   </Card>
 </CardGroup>
