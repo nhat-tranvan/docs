@@ -1,0 +1,129 @@
+---
+title: HAProxy
+description: "Connect HAProxy so agents can check traffic and server health, then drain servers or edit backends with approval"
+icon: "/images/icons/haproxy.svg"
+---
+
+import ConnectionSecurity from '/snippets/connection-security.mdx';
+import ApprovalDefault from '/snippets/approval-default.mdx';
+
+Connect HAProxy so CloudThinker agents can check traffic, backends, and server health, then drain a server or edit a backend through your [Approvals](/guide/approvals/overview). The connection uses the **HAProxy Data Plane API** version 3.4 with a username and password.
+
+## Prerequisites
+
+- HAProxy with the Data Plane API v3.4 running next to it.
+- Data Plane API access to HAProxy's runtime socket, set to `level admin`.
+- An HTTPS address for the Data Plane API.
+- An HTTPS path from CloudThinker to the Data Plane API. On CloudThinker Cloud, allow CloudThinker's egress IPs (see [Reaching private services](/guide/connections/overview#reaching-private-services)). On a [self-hosted deployment](/guide/deployment/overview), allow your CloudThinker deployment.
+- The **Admin** role in your CloudThinker workspace, which can add and edit connections. See [Roles](/guide/security/roles).
+
+## Setup
+
+<Steps>
+  <Step title="Create a Data Plane API user">
+    The Data Plane API reads its users from a `userlist` section in the HAProxy configuration. Add a user for CloudThinker there, and check that the `global` section has a `stats socket` line with `level admin`.
+
+    Follow HAProxy's guide to [install the Data Plane API](https://www.haproxy.com/documentation/haproxy-data-plane-api/installation/install-on-haproxy/), then reload HAProxy.
+  </Step>
+  <Step title="Add the connection in CloudThinker">
+    Open **Settings → Workspace → Connections**. In **Browse connections**, search for **HAProxy** and click **Connect**. Fill in the fields from [Connection details](#connection-details) and click **Connect**.
+
+    **Success state:** the message reads `HAProxy connected; runtime information is readable.` and the connection shows **Connected**.
+  </Step>
+</Steps>
+
+## Connection details
+
+| Field | Description | Example |
+|-------|-------------|---------|
+| **Data Plane API URL** | The HTTPS address of the Data Plane API, without `/v3` | `https://haproxy.example.com` |
+| **API credentials** | The username and password as one value, separated by a colon. The username can't contain a colon | `<username>:<password>` |
+| **CA certificate (optional)** | PEM of the private CA that issued the certificate. Leave it empty for a publicly trusted certificate | `-----BEGIN CERTIFICATE-----` |
+
+## Required permissions
+
+| Goal | Access |
+|------|--------|
+| Read backends, servers, process health, and traffic | A Data Plane API user that can read the configuration and runtime |
+| Also change backends and servers | A Data Plane API user that can make those changes |
+
+To let agents only read, turn off **Allow writes** on the connection.
+
+## Agent capabilities
+
+| Capability | What agents can do | Approval |
+|------------|--------------------|----------|
+| **Overview** | List backends and report process health | Runs without asking |
+| **Backends and servers** | Show backend settings, and each server's state, weight, and address | Runs without asking |
+| **Traffic** | Report traffic status, connections, and error counters for frontends, backends, and servers | Runs without asking |
+| **Temporary server changes** | Set a server to ready, drain, or maintenance, or change its weight, address, or port until the next reload | Each change |
+| **Saved configuration** | Create, edit, or delete a backend or a server | Each change |
+
+Lists show at most 50 rows. A drain, a maintenance state, a weight of 0, an address change, or a delete can interrupt traffic, and the agent says so before it asks. Changes to the saved configuration can reload HAProxy.
+
+If someone else edits the configuration first, the change fails and nothing is overwritten. The agent reads the new state and asks again.
+
+Writes also need **Allow writes** on, which starts on. To keep the connection read-only in CloudThinker, open **HAProxy** in **Settings → Workspace → Connections** and turn off **Allow writes**.
+
+<ApprovalDefault />
+
+### Verify the connection
+
+```text
+Show my HAProxy backends, their servers, and the HAProxy version and uptime
+```
+
+**Expected result:** your backend names, the state of each server, and the version and uptime of the HAProxy process.
+
+### Example prompts
+
+```text
+Which HAProxy servers are down or in maintenance, and in which backends?
+Which backend has the most connection errors right now?
+Drain server web2 in backend web and confirm its new state
+```
+
+## Troubleshooting
+
+Titles that end with a period are the exact messages CloudThinker shows when it tests the connection.
+
+<Accordion title="The server rejected your credentials. Update them and test again.">
+**API credentials** must be one value in the form `username:password`. Check the user in the `userlist` section of your HAProxy configuration.
+</Accordion>
+
+<Accordion title="The connection works but runtime data is missing">
+The Data Plane API can't use HAProxy's runtime socket. Check the `stats socket` line in the `global` section and its `level admin` setting, then reload.
+</Accordion>
+
+<Accordion title="Could not verify the server certificate. Check the certificate and try again.">
+The certificate comes from a private CA, has expired, or doesn't match the host name. Paste the issuing CA's PEM into **CA certificate (optional)**. CloudThinker always checks the certificate and host name.
+</Accordion>
+
+<Accordion title="Could not reach the server. Check its address and network access.">
+Check the address for typos, then check that your firewall allows CloudThinker to reach the Data Plane API.
+</Accordion>
+
+<Accordion title="A server change disappeared">
+Temporary server changes last until HAProxy reloads. Ask the agent to change the saved configuration instead.
+</Accordion>
+
+<Accordion title="An agent says the write tool is off on this connection">
+**Allow writes** is off. Turn it on in **Settings → Workspace → Connections** if you want agents to change servers or backends, then ask again.
+</Accordion>
+
+## Security
+
+<ConnectionSecurity />
+
+- **Never publish the Data Plane API openly.** It can change how your traffic flows, so allow only CloudThinker and your admins.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Approvals" icon="shield-check" href="/guide/approvals/overview">
+    Decide which changes run, wait for a person, or are refused
+  </Card>
+  <Card title="Root cause analysis" icon="magnifying-glass-chart" href="/guide/incident/root-cause-analysis">
+    See how Resolve uses your connections to find what broke
+  </Card>
+</CardGroup>

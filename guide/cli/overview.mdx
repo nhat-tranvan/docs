@@ -17,6 +17,7 @@ The CloudThinker CLI (`cloudthinker`) brings your CloudThinker workspace into th
 | --- | --- |
 | Start an agent session in the current directory | `cloudthinker`, then describe the task |
 | Run a local security test of an app you are building. Pentest is gated: ask your CloudThinker contact to turn it on for your workspace. Test only apps you own or are authorized to test. See [Run a security test](/guide/security/security-testing) | `cloudthinker`, then say "Test http://localhost:3000 for security issues" |
+| Export your automations to files, and review changes in Git | `cloudthinker automation export --dir .cloudthinker/automations`. See [Manage Automations from the CLI](/guide/cli/automations) |
 | Ask one question and pipe the answer | `cloudthinker chat -p "Check production health"` |
 | Review your local Git changes before you push | `cloudthinker review` |
 | Follow a [Review](/guide/code-review/overview) on a merge request or pull request | `cloudthinker review watch <MR_URL>` |
@@ -42,7 +43,7 @@ Run the agent only in folders whose contents you're fine sending to the model. S
 
 ## Prerequisites
 
-- A [supported system](#supported-systems). On Windows, headless chat and most commands work. The interactive agent (`cloudthinker`), `cloudthinker remote`, and `cloudthinker worker` need macOS, Linux, or WSL.
+- A [supported system](#supported-systems). On Windows, `cloudthinker remote` and `cloudthinker worker` need WSL 2. Everything else runs natively.
 - A CloudThinker account with access to at least one workspace. Headless chat (`cloudthinker chat`) works on every plan, including Free. The interactive agent (`cloudthinker`) needs Team, Scale, or Enterprise; on Free it refuses to start with an upgrade prompt. See [Pricing](/guide/billing/pricing).
 - Outbound HTTPS (port 443) to `cloudthinker.io` (installer), `github.com` (CLI and agent downloads), and `app.cloudthinker.io` (the API). Behind a proxy, set `HTTPS_PROXY`. If the proxy re-signs HTTPS, set `SSL_CERT_FILE` to your company CA bundle.
 
@@ -53,9 +54,9 @@ Run the agent only in folders whose contents you're fine sending to the model. S
 | Linux | x86_64, arm64 | Kernel 3.2 or newer, and glibc 2.17 or newer, or musl. Includes Ubuntu 14.04 and newer, Debian 8 and newer, CentOS 7, Rocky 8, Amazon Linux 2, SLES 12 SP5 and 15, and Alpine |
 | WSL | x86_64, arm64 | WSL 1 or WSL 2. It uses the Linux build |
 | macOS | Apple Silicon, Intel | macOS 11 or newer. Older Intel Macs back to 10.12 usually work, but we don't test them |
-| Windows | x86_64, ARM64 | Windows 10 or Windows Server 2016 and newer, with PowerShell 5.1. On ARM64, Windows 11 runs the x86_64 build |
+| Windows | x86_64, ARM64 | Windows 10 or Windows Server 2016 and newer, with PowerShell 5.1. The interactive agent needs Windows 10 version 1809 or Windows Server 2019 and newer. On ARM64, Windows 11 runs the x86_64 build |
 
-The Linux installer needs `xz` to unpack the CLI. On Alpine, the interactive agent also needs `apk add libstdc++`.
+The Linux installer needs `xz` to unpack the CLI. On Alpine, the interactive agent also needs `apk add libstdc++`. On Windows, the agent runs shell commands in Git Bash when it is installed, and in PowerShell when it is not.
 
 ## Install and run your first session
 
@@ -71,7 +72,7 @@ The Linux installer needs `xz` to unpack the CLI. On Alpine, the interactive age
       </Tab>
       <Tab title="Windows (PowerShell)">
         ```powershell
-        powershell -ExecutionPolicy Bypass -c "irm https://github.com/cloudthinker-ai/cloudthinker-cli/releases/latest/download/cloudthinker-cli-installer.ps1 | iex"
+        powershell -ExecutionPolicy Bypass -c "irm https://cloudthinker.io/install.ps1 | iex"
         ```
 
         The installer puts `cloudthinker.exe` in `$HOME\.local\bin` and adds that folder to your user `Path`. Open a new PowerShell window when it finishes.
@@ -132,8 +133,6 @@ The Linux installer needs `xz` to unpack the CLI. On Alpine, the interactive age
     cloudthinker chat -p "Check production health"  # one headless prompt, answer on stdout
     ```
 
-    On Windows, use `cloudthinker chat`: the interactive agent runs on macOS and Linux.
-
     The first `cloudthinker` run downloads the agent build that matches your CLI version into `~/.cloudthinker/agent/bin/<version>/` and checks it against the release's SHA-256 checksum. Later runs reuse it.
 
     **Success state:** the agent header names your workspace, your user, and the workspace Approval mode (`· Auto` or `· Manual`), and the prompt is ready for your request. See [Agent CLI](/guide/cli/agent).
@@ -171,7 +170,7 @@ Find your problem below:
     ```powershell
     $env:HTTPS_PROXY = "http://user:password@proxy.example.com:8080"
     $env:SSL_CERT_FILE = "C:\path\to\company-ca.pem"
-    powershell -ExecutionPolicy Bypass -c "irm https://github.com/cloudthinker-ai/cloudthinker-cli/releases/latest/download/cloudthinker-cli-installer.ps1 | iex"
+    powershell -ExecutionPolicy Bypass -c "irm https://cloudthinker.io/install.ps1 | iex"
     ```
 
     Without `HTTPS_PROXY`, the Windows installer uses your system proxy, and the CLI trusts the certificates in the Windows store.
@@ -217,7 +216,7 @@ The CLI remembers the domain, so later commands need no `--url`. Your machine ne
 | Use another domain for one command or a CI job | Set `CLOUDTHINKER_URL=https://cloudthinker.example.com` |
 | Go back to CloudThinker cloud | `cloudthinker login --url https://app.cloudthinker.io` |
 
-**Success state:** `cloudthinker whoami` prints `host=https://cloudthinker.example.com`. See the [CLI reference](/guide/cli/reference#environment-variables) for `CLOUDTHINKER_URL`.
+**Success state:** `cloudthinker whoami` prints `host=https://cloudthinker.example.com`. See [Environment variables](/guide/cli/configuration#environment-variables) for `CLOUDTHINKER_URL`.
 
 ## Commands
 
@@ -225,18 +224,25 @@ The CLI remembers the domain, so later commands need no `--url`. Your machine ne
 | --- | --- |
 | `cloudthinker` or `cloudthinker agent` | Start the interactive agent in this folder. See [Agent CLI](/guide/cli/agent) |
 | `cloudthinker chat` | Send a headless prompt, check a run, or list recent runs. See [Headless chat](/guide/cli/headless-chat) |
-| `cloudthinker review` | Review local changes, or read a tracked review by its merge-request URL. See [Review commands](/guide/cli/reference#review) |
+| `cloudthinker review` | Review local changes, or read a tracked review by its merge-request URL. See [Code Review from the CLI](/guide/cli/review) |
+| `cloudthinker approvals` | List the requests that wait for you, and approve or decline them. See [Approvals](/guide/cli/reference#approvals) |
+| `cloudthinker automation` | Run, pause, export and import automations. See [Manage Automations from the CLI](/guide/cli/automations) |
+| `cloudthinker vault` | Save, import or delete [Vault](/guide/vault) keys. See [Vault commands](/guide/cli/reference#vault) |
 | `cloudthinker incident` | List incidents, or wait for one to be resolved, for on-call scripts and CI. See [Incidents and recommendations](/guide/cli/reference#incidents-and-recommendations) |
 | `cloudthinker recommendations` | List cost and efficiency recommendations with their monthly savings. See [Incidents and recommendations](/guide/cli/reference#incidents-and-recommendations) |
-| `cloudthinker cyber` | List Cyber apps, domains, runs, and findings. See [Cyber commands](/guide/cli/reference#cyber) |
+| `cloudthinker cyber` | Start a security test, and read apps, domains, runs and findings. See [Cyber from the CLI](/guide/cli/cyber) |
 | `cloudthinker worker` | Run the worker on this machine and manage your self-hosted sandboxes |
-| `cloudthinker remote` | Run the agent on a remote machine over SSH. It keeps running when the connection drops. Both machines need the CLI; on a Linux machine without it, your laptop offers to copy it over. See [Remote agent](/guide/cli/reference#remote-agent) |
+| `cloudthinker remote` | Run the agent on a remote machine over SSH. It keeps running when the connection drops. Both machines need the CLI; on a Linux machine without it, your laptop offers to copy it over. See [Run the Agent on a Remote Machine](/guide/cli/remote) |
 | `cloudthinker login` / `logout` / `whoami` | Sign in, sign out, and check the live account and workspace |
 | `cloudthinker auth` | Print an access token, list saved workspace logins, or switch the active one |
+| `cloudthinker workspace` | List your workspaces, or switch to another one |
+| `cloudthinker config` | Show or change CLI settings. See [CLI Configuration](/guide/cli/configuration) |
+| `cloudthinker open` | Open your workspace in the browser |
+| `cloudthinker doctor` | Check this machine, or let a coding agent fix the problem with `--fix` |
 | `cloudthinker update` | Install the latest release |
 | `cloudthinker completion <shell>` | Print a completion script for bash, zsh, fish, or PowerShell |
 
-Every flag, environment variable, and exit code is on the [CLI reference](/guide/cli/reference).
+More commands and every exit code are in the [CLI Reference](/guide/cli/reference).
 
 ## Keep the CLI up to date
 
@@ -277,6 +283,8 @@ The binary carries an operating guide that teaches an AI coding agent to use the
 
 ## Uninstall
 
+If this machine runs a self-hosted sandbox as a service, first run `cloudthinker worker service uninstall`. If you logged in to more than one host, run `logout --all` once for each, with `--url`.
+
 <Tabs>
   <Tab title="macOS / Linux">
     ```bash
@@ -289,12 +297,12 @@ The binary carries an operating guide that teaches an AI coding agent to use the
     ```powershell
     cloudthinker logout --all
     Remove-Item "$HOME\.local\bin\cloudthinker.exe"
-    Remove-Item -Recurse -Force "$HOME\.cloudthinker" -ErrorAction Ignore   # CLI settings and Cyber tools
+    Remove-Item -Recurse -Force "$HOME\.cloudthinker" -ErrorAction Ignore   # agent builds, settings, session transcripts, Cyber tools
     ```
   </Tab>
 </Tabs>
 
-Then delete the `cloudthinker` folder in your config directory (`~/Library/Application Support/cloudthinker` on macOS, `$XDG_CONFIG_HOME/cloudthinker` or `~/.config/cloudthinker` on Linux, `$env:APPDATA\cloudthinker` on Windows). Remove the `PATH` line the installer added to your shell profile. On Windows, remove `$HOME\.local\bin` from your user `Path` if nothing else uses it. See [Files](/guide/cli/reference#files) for every path the CLI writes.
+Then delete the `cloudthinker` folder in your config directory (`~/Library/Application Support/cloudthinker` on macOS, `$XDG_CONFIG_HOME/cloudthinker` or `~/.config/cloudthinker` on Linux, `$env:APPDATA\cloudthinker` on Windows). Remove the `PATH` line the installer added to your shell profile. On Windows, remove `$HOME\.local\bin` from your user `Path` if nothing else uses it. See [Files](/guide/cli/configuration#files) for every path the CLI writes.
 
 ## Troubleshooting
 
@@ -323,6 +331,6 @@ Then delete the `cloudthinker` folder in your config directory (`~/Library/Appli
     Pipe CloudThinker's answer into scripts and pipelines
   </Card>
   <Card title="CLI reference" icon="book" href="/guide/cli/reference">
-    Every command, flag, variable, and exit code
+    Commands, main flags, and exit codes
   </Card>
 </CardGroup>
