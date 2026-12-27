@@ -16,13 +16,44 @@ You choose who can reach the app when you fill in the setup page. The install al
 
 Both options serve the app over HTTPS only, with a certificate for `<your-install-address>`.
 
-The setup page also has a **Public webhook address** switch, on by default. It adds `hooks.<your-install-address>`, open to the internet, that only receives webhooks from tools such as GitLab, GitHub, Slack, and Teams. Turn it off to keep every address inside your network.
+The setup page also has a **Public webhook address** switch, on by default. It adds `hooks.<your-install-address>`, open to the internet, that only receives webhooks from tools such as GitLab, Slack, and Teams. Turn it off to keep every address inside your network.
 
-To change the access option, the allowed ranges, or the webhook address after launch, [contact CloudThinker](https://cloudthinker.io/contact).
+## Change access after launch
+
+You change access with a stack update in your own AWS account. Always update the top-level stack, never the nested one.
+
+<Steps>
+  <Step title="Open the update">
+    In the CloudFormation console, select the top-level stack, the one you named at launch. Choose **Update**, then **Use existing template**.
+  </Step>
+  <Step title="Change only the fields you need">
+    | Field | What to enter |
+    |---|---|
+    | **Change where the address is reachable** | `internal` for your private network, or `internet` for your listed ranges |
+    | **Change who may reach the address** | The full new list of IPv4 ranges, up to 20. It replaces the old list. For `internet`, enter your public ranges. For `internal`, clear it, or enter private ranges to admit only those. |
+    | **Change the public webhook address** | `on` or `off` |
+    | **Private ranges the agents may reach** | The internal ranges sandboxes may open. See [What the sandboxes can reach](#what-the-sandboxes-can-reach). |
+
+    `saved`, or an empty list of ranges, keeps the choice from your setup page. The one exception is `internal` with an empty list, which admits your whole private network. Leave every other field as it is, including **Template location**.
+  </Step>
+  <Step title="Apply it">
+    Acknowledge the IAM capabilities, review the changes, and submit the update.
+
+    **Success state:** the stack shows `UPDATE_COMPLETE`, and the app opens from the networks you chose.
+  </Step>
+</Steps>
+
+<Warning>
+**Changing where the address is reachable causes downtime.** AWS builds a new load balancer, and the address stops answering for some minutes until its name points there.
+</Warning>
+
+If a field is missing, your stack uses an older template. [Update the stack template](/guide/deployment/aws-marketplace/upgrades#update-the-stack-template) first.
+
+After you turn the webhook address on or off, tools you already connected still send to the old address. Copy the new address from CloudThinker into each one.
 
 ## Private addresses for Grafana and Langfuse
 
-The stack can run two optional tools in your cluster. Both are off until you turn them on in the stack parameters. [Open source licenses](/guide/deployment/aws-marketplace/open-source-licenses) lists the programs they contain.
+The stack can run two optional tools in your cluster. Both are off until you [turn them on](/guide/deployment/aws-marketplace/monitoring-and-logs). [Open source licenses](/guide/deployment/aws-marketplace/open-source-licenses) lists the programs they contain.
 
 | Parameter | Tool | Address |
 |---|---|---|
@@ -33,19 +64,13 @@ Each tool gets its own internal Network Load Balancer, which AWS bills separatel
 
 The names resolve to private IP addresses. If a name does not resolve on your network, allow it in your DNS resolver's rebinding protection.
 
-With your own domain, the certificate must also cover these names; a wildcard for `*.<your-install-address>` does. Then add a CNAME for each name that points to its load balancer. This command shows the load balancer hostnames:
-
-```bash
-kubectl -n cloudthinker-observability get service grafana-private langfuse-private
-```
-
 ## Outbound HTTPS the install needs
 
 Every outbound call leaves from one public address, shown as the `EgressIp` stack output. If your network inspects or filters egress, allow HTTPS (TCP 443) from that address to:
 
 | Destination | Why |
 |---|---|
-| The CloudThinker billing endpoint | Keeps the license current and reports usage for your contract. Ask your CloudThinker contact for the exact address to allow. |
+| The CloudThinker billing endpoint | Keeps the license current, reports usage, and offers new releases. Ask your CloudThinker contact for the exact address to allow. |
 | AWS service APIs | Amazon ECR in US East (N. Virginia), where the software is pulled from for every Region; and in your Region, Amazon Bedrock, Amazon S3, AWS KMS, AWS Secrets Manager, Amazon SES, and AWS STS. |
 | The services you connect | The cloud accounts, tools, and repositories your team adds as [connections](/guide/connections/overview). |
 
@@ -55,9 +80,12 @@ If the install cannot reach the CloudThinker billing endpoint, scheduled and ale
 
 ## What the sandboxes can reach
 
-Agent-generated code runs in sandboxes on their own nodes. A sandbox can reach the internet through the same egress address. It can never reach the install's database, cache, or instance metadata. It reaches the cluster API only if you set `SandboxClusterApi` to `on`.
+Agent-generated code runs in sandboxes on their own nodes. A sandbox can reach the internet through the same egress address. It can never reach the install's own VPC, which holds the database and cache, or instance metadata.
 
-Your private IP ranges are blocked by default. To let agents reach internal services over peering, Transit Gateway, or VPN, [contact CloudThinker](https://cloudthinker.io/contact) with the private ranges to allow.
+Your private IP ranges are blocked by default. To let agents reach internal services:
+
+1. Create a route between the install's VPC and that network, with VPC peering, Transit Gateway, or VPN. The stack does not create one. Allow the traffic on the other side too.
+2. Enter the ranges in **Private ranges the agents may reach**, for example `10.20.0.0/16,192.168.10.0/24`. You can do this at launch or [later](#change-access-after-launch).
 
 ## Related
 

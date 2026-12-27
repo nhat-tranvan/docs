@@ -1,0 +1,143 @@
+---
+title: Monitoring and Logs for CloudThinker Enterprise
+sidebarTitle: Monitoring and logs
+description: "Turn on CloudWatch, Grafana, or Langfuse for your CloudThinker Enterprise install, sign in to each one, and turn it off again."
+icon: chart-line
+---
+
+Three optional tools show how your install runs. All are off by default, run in your AWS account, and send nothing to CloudThinker.
+
+## Choose a tool
+
+| Tool | What you see | Kept for | What it costs |
+|---|---|---|---|
+| **CloudWatch** | App logs and cluster metrics in the AWS console | 30 days | CloudWatch charges for logs and metrics |
+| **Grafana**, with Prometheus and Loki | Dashboards, metrics, and app logs | Metrics 15 days, logs 14 days | Disks and one internal load balancer |
+| **Langfuse** in your cluster | Each agent run: prompts, answers, and tool output | 30 days | Disks, database use, and one internal load balancer |
+| **Your own Langfuse** | The same, in a Langfuse you already run | Your setting | Nothing extra in the stack |
+
+Logs from agent sandboxes are not collected.
+
+<Warning>
+**Langfuse traces are sensitive.** They hold prompts, answers, and tool output from your systems. Known secret formats are removed, but give access only to people who may see all of that data.
+</Warning>
+
+## Turn a tool on or off
+
+Follow [Change access after launch](/guide/deployment/aws-marketplace/network-access#change-access-after-launch), and change these fields under **Observability**:
+
+| Field | Value |
+|---|---|
+| **CloudWatch logs and metrics** | `on` or `off` |
+| **Prometheus, Grafana and Loki** | `on` or `off` |
+| **Langfuse agent traces** | `bundled` for Langfuse in your cluster, `external` for your own, or `off` |
+| **Your own Langfuse (secret ARN)** | Only for `external`. See [Use your own Langfuse](#use-your-own-langfuse). |
+
+Before you turn on Grafana or Langfuse in the cluster, set **App nodes** to `3`. With two nodes, these tools stop while one node is down. The extra node adds to your [monthly cost](/guide/deployment/aws-marketplace/overview#monthly-aws-cost-estimate).
+
+If the fields are missing, your stack uses an older template. [Update the stack](/guide/deployment/aws-marketplace/upgrades#update-the-stack-template) first, then turn the tools on in a second update.
+
+| When you turn off | What happens to the data |
+|---|---|
+| CloudWatch | Its log groups and logs are deleted. |
+| Grafana or Langfuse in the cluster | The tool stops. Its data and passwords stay for the next time, and the disks keep costing money. |
+| Your own Langfuse | New runs send no traces. The copied keys are removed from the cluster. |
+
+## Open CloudWatch
+
+In the CloudWatch console, open **Container Insights** and choose the cluster named in the `ClusterName` stack output. App logs are in the log group `/aws/containerinsights/<ClusterName>/application`.
+
+## Open Grafana or Langfuse
+
+From a network that routes to the VPC, open the `GrafanaUrl` or `LangfuseUrl` stack output. The first person to sign in reads the password from the cluster. You need the AWS CLI with the Session Manager plugin, and `kubectl`.
+
+<Steps>
+  <Step title="Give your IAM role access to the cluster">
+    ```bash
+    CLUSTER=<ClusterName output>
+    ROLE_ARN=<your IAM role ARN>
+    aws eks create-access-entry --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN"
+    aws eks associate-access-policy --cluster-name "$CLUSTER" --principal-arn "$ROLE_ARN" \
+      --policy-arn arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy \
+      --access-scope type=cluster
+    ```
+
+    This makes the role a cluster administrator. Remove the access entry when you no longer need it.
+  </Step>
+  <Step title="Open a tunnel, if you have no private route">
+    Skip this step on a network that reaches the VPC. Otherwise, keep this running:
+
+    ```bash
+    HOST=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.endpoint --output text | sed 's#https://##')
+    NODE=$(aws ec2 describe-instances --filters "Name=tag:eks:cluster-name,Values=$CLUSTER" \
+      "Name=tag:eks:nodegroup-name,Values=general" Name=instance-state-name,Values=running \
+      --query 'Reservations[0].Instances[0].InstanceId' --output text)
+    aws ssm start-session --target "$NODE" --document-name AWS-StartPortForwardingSessionToRemoteHost \
+      --parameters "host=$HOST,portNumber=443,localPortNumber=8443"
+    ```
+  </Step>
+  <Step title="Set up kubectl">
+    In a second terminal, signed in as the same role, set `CLUSTER` again and run:
+
+    ```bash
+    aws eks update-kubeconfig --name "$CLUSTER" --alias cloudthinker
+    ```
+
+    With the tunnel, also run:
+
+    ```bash
+    HOST=$(aws eks describe-cluster --name "$CLUSTER" --query cluster.endpoint --output text | sed 's#https://##')
+    kubectl config set-cluster "$(kubectl config view --minify -o jsonpath='{.contexts[0].context.cluster}')" \
+      --server=https://localhost:8443 --tls-server-name="$HOST"
+    ```
+  </Step>
+  <Step title="Read the password">
+    For Grafana, the user is `admin`:
+
+    ```bash
+    kubectl -n cloudthinker-observability get secret grafana-credentials -o jsonpath='{.data.admin-password}' | base64 -d
+    ```
+
+    For Langfuse, read the user, then the password:
+
+    ```bash
+    kubectl -n cloudthinker-observability get secret langfuse-credentials -o jsonpath='{.data.admin-email}' | base64 -d
+    kubectl -n cloudthinker-observability get secret langfuse-credentials -o jsonpath='{.data.admin-password}' | base64 -d
+    ```
+  </Step>
+  <Step title="Sign in">
+    Open the address from the stack output. With the tunnel, forward a port and open `http://localhost:3000` for Grafana or `http://localhost:3001` for Langfuse, in Chrome or Firefox:
+
+    ```bash
+    kubectl -n cloudthinker-observability port-forward svc/grafana 3000:3000
+    kubectl -n cloudthinker-observability port-forward svc/langfuse-web 3001:3000
+    ```
+
+    **Success state:** Grafana shows its dashboards. Langfuse shows a trace after the next agent run.
+  </Step>
+</Steps>
+
+## Use your own Langfuse
+
+Your Langfuse needs an `https` address with a public certificate that the install can reach. Store its keys in AWS Secrets Manager, in the same account and Region, encrypted with the AWS managed key:
+
+```json
+{
+  "host": "https://langfuse.example.com",
+  "public_key": "<your Langfuse public key>",
+  "secret_key": "<your Langfuse secret key>"
+}
+```
+
+Set **Langfuse agent traces** to `external` and enter the secret's ARN. To change the keys later, create a new secret and enter its ARN.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Network access" icon="network-wired" href="/guide/deployment/aws-marketplace/network-access#private-addresses-for-grafana-and-langfuse">
+    Reach the private Grafana and Langfuse addresses.
+  </Card>
+  <Card title="Data handling" icon="shield-halved" href="/guide/deployment/aws-marketplace/data-handling">
+    See what stays in your account and for how long.
+  </Card>
+</CardGroup>
