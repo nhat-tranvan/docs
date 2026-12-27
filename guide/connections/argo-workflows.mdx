@@ -1,0 +1,135 @@
+---
+title: Argo Workflows
+description: "Connect Argo Workflows so agents can find failed steps, read their logs, and retry, stop, or suspend a workflow."
+icon: "/images/icons/argo-workflows.svg"
+---
+
+import ConnectionSecurity from '/snippets/connection-security.mdx';
+
+Connect an Argo Workflows server so CloudThinker agents can find failed workflows, read the logs of the step that broke, and check cron workflows. The connection uses the **access token** of a Kubernetes service account.
+
+## Prerequisites
+
+- A running Argo Server that accepts client tokens.
+- `kubectl` access that can create a role and a service account.
+- An HTTPS path from CloudThinker to the Argo Server. On CloudThinker Cloud, allow CloudThinker's egress IPs (see [Reaching private services](/guide/connections/overview#reaching-private-services)). On a [self-hosted deployment](/guide/deployment/overview), allow your CloudThinker deployment.
+- Permission to edit connections in your workspace (workspace Admin).
+
+## Setup
+
+<Steps>
+  <Step title="Create a service account and role">
+    This example covers one namespace, `argo`, and is read-only:
+
+    ```bash
+    kubectl create serviceaccount cloudthinker -n argo
+    kubectl create role cloudthinker -n argo \
+      --verb=list,get \
+      --resource=workflows.argoproj.io,workflowtemplates.argoproj.io,cronworkflows.argoproj.io,pods/log
+    kubectl create rolebinding cloudthinker -n argo \
+      --role=cloudthinker --serviceaccount=argo:cloudthinker
+    ```
+  </Step>
+  <Step title="Create a token">
+    ```bash
+    kubectl create token cloudthinker -n argo
+    ```
+
+    Add `--duration` for a longer life. The connection stops working when the token expires.
+  </Step>
+  <Step title="Add the connection in CloudThinker">
+    Open **Settings → Workspace → Connections**, click **Browse connections**, and select **Argo Workflows**. Fill in the fields from [Connection details](#connection-details) and click **Connect**.
+
+    **Success state:** Argo Workflows shows **Connected**. With a namespace set, the test lists its workflows. Without one, it only checks that the server accepts the token.
+  </Step>
+</Steps>
+
+## Connection details
+
+| Field | Required | Description | Example |
+|-------|----------|-------------|---------|
+| **Argo Workflows URL** | Yes | The address you open Argo Workflows at | `https://argo.example.com:2746` |
+| **Access token** | Yes | The token from `kubectl create token` | `<service-account-token>` |
+| **Namespace (optional)** | No | The namespace agents read by default. Set it when the token covers one namespace only | `argo` |
+| **CA certificate (optional)** | No | PEM certificate of your private certificate authority. Leave it empty for a public certificate | `-----BEGIN CERTIFICATE-----` |
+
+The form starts with `https://`. Choose `http://` only for a server on a network you trust, because the credential then travels unencrypted.
+
+## Required permissions
+
+| To let agents | Give the credential |
+|---|---|
+| List and explain workflows | `list` and `get` on `workflows` |
+| Read templates and cron workflows | `list` and `get` on `workflowtemplates` and `cronworkflows` |
+| Read step logs | `get` on `pods/log` |
+| Retry, stop, suspend, or resume | `update` and `patch` on `workflows`. Retry also needs `delete` on `pods` |
+| Resubmit a workflow | `create` on `workflows` |
+| Suspend or resume a cron workflow | `update` and `patch` on `cronworkflows` |
+
+<Tip>
+Bind a Role in one namespace instead of a ClusterRole, so agents see only the workflows you choose.
+</Tip>
+
+## Agent capabilities
+
+| Capability | What agents can do | Approval |
+|------------|--------------------|----------|
+| **Workflow list** | List workflows by phase and age | No |
+| **Failure detail** | Find the failed steps of a workflow and read their logs | No |
+| **Templates and schedules** | Review workflow templates and cron workflows | No |
+| **Retry, resubmit, or stop** | Act on one workflow | Yes |
+| **Suspend or resume** | Pause or continue a workflow or a cron workflow | Yes |
+
+**Allow writes** starts on, and every change goes through [Approvals](/guide/approvals/overview). Turn it off on the connection's page to refuse every change.
+
+### Verify the connection
+
+```text
+List the latest Argo workflows with their phase and duration
+```
+
+Expect workflows you know. If you left **Namespace** empty, name one in the prompt.
+
+### Example prompts
+
+```text
+Which Argo workflows failed today, and at which step?
+Show the logs of the failed step in the nightly-etl workflow
+Retry the failed nightly-etl workflow
+```
+
+## Troubleshooting
+
+<Accordion title="The server rejected your credentials. Update them and test again.">
+The token is wrong or expired. Create a new one with `kubectl create token` and replace it on the connection.
+</Accordion>
+
+<Accordion title="Give the credentials read access, then test again.">
+The service account has no rights in that namespace. Grant `list` and `get` on `workflows`, or correct **Namespace**.
+</Accordion>
+
+<Accordion title="Could not verify the server certificate. Check the certificate and try again.">
+Paste the PEM certificate of your private certificate authority into **CA certificate**. Also check that the host name in the address matches the certificate. Verification can't be turned off.
+</Accordion>
+
+<Accordion title="Could not reach the server. Check its address and network access.">
+Check the host and port, then check that your firewall lets CloudThinker in. A name that resolves only inside your network doesn't work from CloudThinker Cloud.
+</Accordion>
+
+## Security
+
+<ConnectionSecurity />
+
+- **Short-lived tokens**: pick a duration you can keep up with, and replace the token before it ends.
+- **Logs can hold secrets**: anything a workflow step prints can reach the model. Leave out `pods/log` if that is a concern.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Kubernetes" icon="cube" href="/guide/connections/kubernetes">
+    Connect the cluster itself to inspect workloads and logs.
+  </Card>
+  <Card title="Root cause analysis" icon="magnifying-glass-chart" href="/guide/incident/root-cause-analysis">
+    See how Resolve uses connected tools to find what broke.
+  </Card>
+</CardGroup>
