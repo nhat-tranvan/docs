@@ -1,14 +1,14 @@
 ---
 title: Approvals for API Runs
-description: "See how Approval mode, Rules and the token's scopes decide what an agent run started from the API or the CLI can change."
+description: "See how Approval mode, Rules and the token's role decide what an agent run started from the API or the CLI can change."
 icon: shield-check
 ---
 
-An agent run started from the API, the CLI or the [MCP](/guide/mcp/overview) follows the same [Approval mode](/guide/approvals/approval-mode) as a chat in the app. Three things limit it: the token's scopes, the service account's workspace role, and the approval mode that applies to the run.
+An agent run started from the API, the CLI or the [MCP](/guide/mcp/overview) follows the same [Approval mode](/guide/approvals/approval-mode) as a chat in the app. Three things limit it: the token's role, the service account's workspace role, and the approval mode that applies to the run.
 
 ## Start a run and get its answer
 
-A chat run asks CloudThinker a question with the token's rights and spends credits. The token needs `chat:runs:write`. The `POST` returns `201` at once, usually with `status: pending`; poll the run until it reaches a final status.
+A chat run asks CloudThinker a question with the token's rights and spends credits. The token needs the **Developer** role or higher; a Viewer token gets `403` `permission_missing`. The `POST` returns `201` at once, usually with `status: pending`; poll the run until it reaches a final status.
 
 <Tabs>
   <Tab title="macOS / Linux">
@@ -84,7 +84,8 @@ A chat run asks CloudThinker a question with the token's rights and spends credi
   "url": "https://app.cloudthinker.io/…",
   "created_at": "2026-11-14T03:12:08Z",
   "started_at": "2026-11-14T03:12:09Z",
-  "ended_at": "2026-11-14T03:13:41Z"
+  "ended_at": "2026-11-14T03:13:41Z",
+  "delivered": null
 }
 ```
 
@@ -94,17 +95,29 @@ A chat run asks CloudThinker a question with the token's rights and spends credi
 | `required_approval` | No | A write waits for a person. Once they decide in the app, the run continues. See [When a run pauses](#when-a-run-pauses). |
 | `succeeded` | Yes | `answer` holds the final answer |
 | `failed` | Yes | `message` and `failure_kind` say why |
-| `cancelled` | Yes | The run was stopped before it finished. The Public API has no cancel call. |
+| `cancelled` | Yes | The run was stopped before it finished |
 
 This script stops on the first HTTP error. In production, wrap each call in the [retry loop](/guide/api/errors#retry-a-failed-call). A workspace runs at most 20 agent runs at once, pending or running; the next `POST` gets `429` `rate_limited`. A prompt that contains credentials is refused with `422`.
 
-To continue the conversation, send its `conversation_id` in the next `POST`. See [Ask CloudThinker](/api-reference/chat/runs-create) for every field.
+### Continue or cancel a run
+
+To continue the conversation, send its `conversation_id` in the next `POST`. If a reply is still running there, your prompt joins that run, and `delivered` is `steer`. Send `"when_busy": "fail"` to get `409` `conversation_busy` instead. To have a [custom agent](/guide/agents/customize) answer, send its ID or alias as `agent`. See [Ask CloudThinker](/api-reference/chat/runs-create) for every field.
+
+To stop a run, call `cancel`. A run that already ended returns `409` `public_chat_run_not_active`:
+
+```bash
+curl -sS -X POST "$API/chat/runs/$run_id/cancel" \
+  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)"
+```
+
+You can list, read and cancel only the runs your own account started.
 
 ## What limits an API run
 
 | Limit | Effect |
 | --- | --- |
-| The token's scopes | The agent can only use CloudThinker actions the token's scopes allow. If it tries one they don't allow, it says "The API token for this run does not allow …; it needs one of these scopes: …" and carries on without it. |
+| The token's role | The agent can only use CloudThinker actions the token's role allows. It skips any other action, tells you the role doesn't allow it, and carries on. |
 | The service account's role | The run never does more than the token's service account could do in the app |
 | Approval mode and Rules | Decide whether each write runs at once, waits for a person, or is refused |
 
@@ -113,23 +126,28 @@ To continue the conversation, send its `conversation_id` in the next `POST`. See
 These runs are chat runs, so they use the **Chat** run type. The mode comes from the first of these that is set:
 
 1. The mode picked for that conversation
-2. The **Chat** run type override, in **When no Rule matches** on **Settings → Workspace → Autonomy → Rules**
+2. The **Chat** run type override, under **Where this applies** in **Settings → Workspace → Autonomy → Rules** → **Change**
 3. The workspace mode
 
 New workspaces start on **Auto · Rules + AI · Ask me**. Under Auto, each write goes through your Rules, then AI judgment, and if neither allows it, it waits for a person (**Ask me**) or is refused (**Refuse**). See [Approval mode](/guide/approvals/approval-mode#the-two-modes) for every choice.
 
 <Warning>
-Under Auto, a write that a Rule or AI judgment allows runs with no person in the loop, recorded as the token's service account. Pick **Auto · Rules · Refuse** for unattended pipelines, on the conversation or the Chat run type, and accept **Allow** Rules only for the writes the job needs.
+Under Auto, a write that a Rule or AI judgment allows runs with no person in the loop, recorded as the token's service account. Pick **Auto · Rules · Refuse** for unattended pipelines, on the conversation or the Chat run type, and accept **Allowed** Rules only for the writes the job needs.
 </Warning>
 
 ## When a run pauses
 
 A run waiting for a person has status `required_approval`. Its `url` opens the conversation in the browser, where an [approver](/guide/approvals/approvers) decides. `cloudthinker chat` exits with code 5.
 
-A token with `approvals:requests:read` can list the pending requests. To answer one, call `POST /v1/workspaces/{workspace_id}/approvals/requests/{request_id}/decision` with your own sign-in, as an OAuth token from `cloudthinker login`. The body is `{"decision": "approve"}`, or `{"decision": "deny", "reason": "..."}`, because a deny needs a reason. You answer as yourself, with your own rights.
+Any token can list the pending requests. To answer one, call `POST /v1/workspaces/{workspace_id}/approvals/requests/{request_id}/decision` with your own sign-in, as an OAuth token from `cloudthinker login`. The body is `{"decision": "approve"}`, or `{"decision": "deny", "reason": "..."}`, because a deny needs a reason. You answer as yourself, and you must be an [approver](/guide/approvals/approvers).
 
-- Service account and MCP tokens are refused, so an unattended pipeline can't approve its own writes.
-- You can't answer a request you started.
+| What waits | Lowest role to answer it |
+| --- | --- |
+| A chat action, a subagent or an Agent CLI write | Developer |
+| A runbook step, or a [write on a connection](/guide/api/connection-execution#run-a-write) | Admin |
+
+- Service account and MCP tokens get `403` `approval_person_required`, so an unattended pipeline can't approve its own writes.
+- You can't answer a request you started (`403` `self_approval`).
 - Only pending requests can be answered. After a Chat request is answered, the conversation resumes, so its status can still read `pending` for a moment.
 
 The polling example above keeps waiting through a pause and prints the approval link once. A script that can't wait, such as a CI job, can stop at `required_approval` and report the `url` instead; the run still continues after a person decides.
@@ -142,5 +160,8 @@ The polling example above keeps waiting through a pause and prints the approval 
   </Card>
   <Card title="Rules" icon="list-check" href="/guide/approvals/rules">
     Allow, ask first or deny an exact write.
+  </Card>
+  <Card title="Run Commands on Connections" icon="square-terminal" href="/guide/api/connection-execution">
+    Run a read or an approved write without an agent.
   </Card>
 </CardGroup>

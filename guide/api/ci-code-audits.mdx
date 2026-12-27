@@ -1,37 +1,33 @@
 ---
 title: Start a Code Audit from CI
-description: "Start a source-only Code Audit of a release tag from GitHub Actions or GitLab CI using the job's OIDC token."
+description: "Start a source-only Code Audit of a tag, branch or pull/merge request from GitHub Actions or GitLab CI with OIDC."
 icon: code
-tag: "Early access"
 ---
 
-A GitHub Actions or GitLab CI job that runs for a tag can ask CloudThinker to audit that tag's source, with no stored secret. The job trades its OIDC token for a workload token, starts the audit, and prints a link to its run in CloudThinker.
-
-<Note>
-  This uses [OIDC Workload Access](/guide/api/workload-access), which is in **early access** and off by default. [Contact CloudThinker](https://cloudthinker.io/contact) to turn it on for your workspace.
-</Note>
+A GitHub Actions or GitLab CI job running for a tag, branch or pull/merge request can ask CloudThinker to audit that commit's source, with no stored secret. The job trades its OIDC token for a workload token, starts the audit, and prints a link to its run in CloudThinker.
 
 ## Prerequisites
 
-- An [OIDC workload trust](/guide/api/workload-access) for the repository, bound to a service account with the **Developer** or **Admin** role. A **Viewer** account gets `403` `permission_missing`.
-- The workspace's GitHub or GitLab [connection](/guide/connections/overview) reaches the repository. For GitLab, the connection's instance URL must be the trust's **GitLab URL**. The repository doesn't need to be enabled for Review first; starting an audit saves it on the connection with Review off.
+- An [OIDC workload trust](/guide/api/workload-access) for the repository, bound to a service account with the **Developer** or **Admin** role, and with **`cyber.audits.run`** selected in **Allowed actions**. A **Viewer** account or a trust missing `cyber.audits.run` gets `403` `permission_missing`.
+- One GitHub or GitLab [connection](/guide/connections/overview) in the workspace that reaches the repository. For GitLab, the connection's instance URL must match the trust's **GitLab URL**. The repository doesn't need to be enabled for Review first; starting an audit saves it on the connection with Review off.
 - [Code Audit](/guide/security/code-audit) is turned on, and Cyber is on for the workspace. Each audit uses credits.
-- In GitLab, the tag is protected: **Settings → Repository → Protected tags**.
+- For GitLab **tags**, the tag must be protected: **Settings → Repository → Protected tags**. GitLab branches and merge requests don't need to be protected.
 
-## Set up the trust for tag jobs
+## Set up the trust
 
-The trust must let the tag's job exchange its token.
+Configure the trust to match the refs you want to audit, and select `cyber.audits.run` under **Allowed actions** (`cyber.audits.run` is MR-safe, so it works on pull request and merge request trusts too):
 
-| Provider | Trust settings |
-| --- | --- |
-| GitHub Actions | Allow the `push` event. Leave **Branch or tag** blank, or set it to one tag's full ref, such as `refs/tags/v0.2.0-audit-demo`. |
-| GitLab CI | Allow the `push` pipeline source. Set **Ref type** to **Tag** or **Branch or tag**, leave **Branch or tag** blank or set it to the tag, and keep **Protected branches and tags only** on. |
+| Target | GitHub Actions trust | GitLab CI trust |
+| --- | --- | --- |
+| **Tags** | Allow `push`. Leave **Branch or tag** blank, or use a full ref or `*` pattern such as `refs/tags/v*`. | Allow `push`. Set **Ref type** to **Tag** or **Branch or tag**, leave **Branch or tag** blank or use a pattern such as `v*`, and keep **Protected branches and tags only** on. |
+| **Branches** | Allow `push`. Leave **Branch or tag** blank, or set a branch or pattern such as `refs/heads/main` or `refs/heads/release/*`. | Allow `push`. Set **Ref type** to **Branch** or **Branch or tag**, leave **Branch or tag** blank or set a branch/pattern such as `release/*`. Turn off **Protected branches and tags only** if you audit unprotected branches. |
+| **Pull / merge requests** | Allow `pull_request`. Leave **Branch or tag** blank. Keep **Allowed actions** restricted to MR-safe actions (such as `cyber.audits.run`). | Allow `merge_request_event`. Leave **Branch or tag** blank (or match source branch names), turn off **Protected branches and tags only** for unprotected source branches, and keep **Allowed actions** restricted to MR-safe actions (such as `cyber.audits.run`). |
 
-The job can audit only the repository and tag it runs for. CloudThinker reads both from the job's signed OIDC token, not from the request: a job for another repository or tag gets `403` `public_code_audit_source_mismatch`.
+The job can audit only the repository and ref it runs for. CloudThinker verifies both from the job's signed OIDC token, not from the request body: a job for another repository or ref gets `403` `public_code_audit_source_mismatch`. On GitLab CI, merge request audits require a same-repository merge request whose source branch matches the job's ref; fork merge requests are refused.
 
 ## Run it in the pipeline
 
-Both examples run when you push a tag that starts with `v`, such as `v0.2.0-audit-demo`. They start one audit pinned to that tag's commit, print its link, and exit so the CI runner doesn't stay open while the audit runs.
+Both examples work for **tags**, **branches** and **pull/merge requests**. They start one audit pinned to the ref's commit, print its link, and exit so the CI runner doesn't stay open while the audit runs.
 
 Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPACE_ID`. Set `CLOUDTHINKER_URL` to the token URL from your trust's **CI setup** block, without `/api/public/v1/oauth/token`. Neither value is a secret.
 
@@ -45,7 +41,9 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
     name: CloudThinker code audit
     on:
       push:
+        branches: [main, "release/*"]
         tags: ["v*"]
+      pull_request:
     permissions:
       id-token: write
       contents: read
@@ -55,6 +53,7 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
         env:
           CLOUDTHINKER_URL: ${{ vars.CLOUDTHINKER_URL }}
           WORKSPACE_ID: ${{ vars.CLOUDTHINKER_WORKSPACE_ID }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         steps:
           - name: Start the code audit
             shell: bash
@@ -68,8 +67,16 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
                 -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
                 --data-urlencode "assertion=$jwt" | jq -r .access_token)
               echo "::add-mask::$token"
-              body=$(jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$GITHUB_REF_NAME" \
-                '{repository: $repository, tag: $tag}')
+              if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                body=$(jq -n --arg repository "$GITHUB_REPOSITORY" --argjson pr "$PR_NUMBER" \
+                  '{repository: $repository, pull_request: $pr}')
+              elif [ "$GITHUB_REF_TYPE" = "tag" ]; then
+                body=$(jq -n --arg repository "$GITHUB_REPOSITORY" --arg tag "$GITHUB_REF_NAME" \
+                  '{repository: $repository, tag: $tag}')
+              else
+                body=$(jq -n --arg repository "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" \
+                  '{repository: $repository, branch: $branch}')
+              fi
               started=$(curl -sS -X POST "$CLOUDTHINKER_URL/api/public/v1/workspaces/$WORKSPACE_ID/cyber/audits" \
                 -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
                 -H "Idempotency-Key: gh-${GITHUB_RUN_ID}" -d "$body")
@@ -79,7 +86,7 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
     ```
   </Tab>
   <Tab title="GitLab CI">
-    Add both under **Settings → CI/CD → Variables** and select **Protect variable**, so only protected branches and tags get them.
+    Add both under **Settings → CI/CD → Variables**. Select **Protect variable** if you only audit protected branches and tags; leave it unchecked if you also audit unprotected branches or merge requests.
 
     GitLab masks only variables saved in its settings, not values a script creates: the script never prints a token and never runs `set -x`.
 
@@ -87,7 +94,9 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
     cloudthinker-audit:
       image: alpine:3.20
       rules:
+        - if: $CI_MERGE_REQUEST_IID
         - if: $CI_COMMIT_TAG
+        - if: $CI_COMMIT_BRANCH
       timeout: 30m
       id_tokens:
         CLOUDTHINKER_ID_TOKEN:
@@ -100,8 +109,16 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
           token=$(curl -sSf "$CLOUDTHINKER_URL/api/public/v1/oauth/token" \
             -d grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer \
             --data-urlencode "assertion=$CLOUDTHINKER_ID_TOKEN" | jq -r .access_token)
-          body=$(jq -n --arg repository "$CI_PROJECT_PATH" --arg tag "$CI_COMMIT_TAG" \
-            '{repository: $repository, tag: $tag}')
+          if [ -n "${CI_MERGE_REQUEST_IID:-}" ]; then
+            body=$(jq -n --arg repository "$CI_PROJECT_PATH" --argjson pr "$CI_MERGE_REQUEST_IID" \
+              '{repository: $repository, pull_request: $pr}')
+          elif [ -n "${CI_COMMIT_TAG:-}" ]; then
+            body=$(jq -n --arg repository "$CI_PROJECT_PATH" --arg tag "$CI_COMMIT_TAG" \
+              '{repository: $repository, tag: $tag}')
+          else
+            body=$(jq -n --arg repository "$CI_PROJECT_PATH" --arg branch "$CI_COMMIT_BRANCH" \
+              '{repository: $repository, branch: $branch}')
+          fi
           started=$(curl -sS -X POST "$base/cyber/audits" \
             -H "Authorization: Bearer $token" -H "Content-Type: application/json" \
             -H "Idempotency-Key: gl-$CI_PIPELINE_ID" -d "$body")
@@ -111,30 +128,32 @@ Each job reads two plain variables: `CLOUDTHINKER_URL` and `CLOUDTHINKER_WORKSPA
           SCRIPT
     ```
 
-    The job's `timeout` stays under one hour because GitLab sets the ID token's expiry to the job's timeout, and CloudThinker refuses a JWT that lives longer than one hour.
+    The job's `timeout` stays under one hour because GitLab sets the ID token's expiry to the job's timeout (or 5 minutes if unset), and CloudThinker refuses a JWT that lives longer than one hour.
   </Tab>
 </Tabs>
 
-**Success state:** the log prints `Audit <id> pinned to <commit>` and a link to the run. Opening the link opens the repository's **Runs** tab with the tag selected in the **Branch or tag** picker.
+**Success state:** the log prints `Audit <id> pinned to <commit>` and a link to the run. Opening the link opens the repository's **Runs** tab with that tag, branch or pull/merge request selected in the **Branch or tag** picker.
 
 ## Start the audit with HTTP
 
-The call is one `POST` with the workload token, a JSON body and an `Idempotency-Key` header:
+The call is one `POST` with the workload token, a JSON body and an `Idempotency-Key` header. Provide `repository` and **exactly one** of `tag`, `branch` or `pull_request`:
 
 ```bash
 curl -sS -X POST "$CLOUDTHINKER_URL/api/public/v1/workspaces/$WORKSPACE_ID/cyber/audits" \
   -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
   -H "Content-Type: application/json" \
   -H "Idempotency-Key: <unique-per-run>" \
-  -d '{"repository": "my-org/my-repo", "tag": "v0.2.0-audit-demo"}'
+  -d '{"repository": "my-org/my-repo", "branch": "main"}'
 ```
 
 | Body field | What to send |
 | --- | --- |
-| `repository` | The repository path as the provider shows it: `owner/name` on GitHub, `group/project` on GitLab. |
-| `tag` | The tag the job runs for, such as `v0.2.0-audit-demo`. |
+| `repository` | Required. The repository path as the provider shows it: `owner/name` on GitHub, `group/project` on GitLab. |
+| `tag` | Tag name the job runs for, such as `v0.2.0-audit-demo`. GitLab tags must be protected. |
+| `branch` | Branch name the job runs for, such as `main` or `release/1.2`. |
+| `pull_request` | Positive integer: pull request number on GitHub, or merge request IID on GitLab. |
 
-CloudThinker resolves the tag to one commit and answers `202` at once:
+CloudThinker resolves the ref to one commit and answers `202` at once:
 
 ```json
 {
@@ -144,15 +163,15 @@ CloudThinker resolves the tag to one commit and answers `202` at once:
 }
 ```
 
-To check status from a script, poll `GET /api/public/v1/workspaces/{workspace_id}/cyber/audits/{id}` until `status` is `complete`, `partial` or `failed`. That call needs only the Viewer role.
+To check status from a script, poll `GET /api/public/v1/workspaces/{workspace_id}/cyber/audits/{id}` until `status` is `complete`, `partial` or `failed`. That call is included in `cyber.audits.run` (and `cyber.read`) and needs only the Viewer role. If a polling script runs longer than the token's `expires_in`, exchange a fresh OIDC JWT before continuing.
 
 `Idempotency-Key` is required; without it the call gets `422` `idempotency_key_missing`. A retry with the same key and body returns the same audit and queues nothing new. Build the key from the pipeline run, as the examples do.
 
-A new key doesn't start a second audit of the same tag either. While the tag's audit is still running, the call returns that audit, with `202`, and queues nothing. It does the same when the tag's commit already has a published `complete` audit.
+A new key doesn't start a second audit of the same ref either. While the ref's audit is still running, the call returns that audit, with `202`, and queues nothing. It does the same when that commit already has a published `complete` audit.
 
 ## What the audit does
 
-A CI-started audit reads only the source of the tag's commit. Its scanners and agents read files: they never run the repository's code, never try to prove an exploit, and never reach the network. Its results appear in Cyber like any other [Code Audit](/guide/security/code-audit#read-the-results), created by the trust's service account. When the repository tracks more than one branch or tag, switch between them or choose **All branches and tags** from the **Branch or tag** picker in the repository header.
+A CI-started audit reads only the source of the ref's commit. Its scanners and agents read files: they never run the repository's code, never try to prove an exploit, and never reach the network. Its results appear in Cyber like any other [Code Audit](/guide/security/code-audit#read-the-results), created by the trust's service account. When the repository tracks more than one branch, tag or pull request, switch between them or choose **All branches and tags** from the **Branch or tag** picker in the repository header.
 
 ## Troubleshooting
 
@@ -160,29 +179,34 @@ Errors use the [API error shape](/guide/api/errors#error-shape). Search for the 
 
 <AccordionGroup>
   <Accordion title="403 public_code_audit_source_mismatch">
-    **Cause:** the body's `repository` or `tag` isn't the one the job runs for, the job didn't run for a tag, or the workspace's connection reaches a different repository with that path.
+    **Cause:** the body's `repository`, `tag`, `branch` or `pull_request` doesn't match the ref the job runs for, a GitLab merge request comes from a fork or another source branch, or the workspace's connection reaches a different repository or GitLab host.
 
-    **Fix:** send the job's own values: `$GITHUB_REPOSITORY` and `$GITHUB_REF_NAME` in GitHub, `$CI_PROJECT_PATH` and `$CI_COMMIT_TAG` in GitLab. Run the job from a tag push. For GitLab, check that the connection's instance URL is the trust's **GitLab URL**.
+    **Fix:** send the job's own values (`$GITHUB_REPOSITORY` with `$GITHUB_REF_NAME` or `github.event.pull_request.number` on GitHub; `$CI_PROJECT_PATH` with `$CI_COMMIT_TAG`, `$CI_COMMIT_BRANCH` or `$CI_MERGE_REQUEST_IID` on GitLab). For GitLab, run from a same-repository merge request and check that the connection's instance URL matches the trust's **GitLab URL**.
   </Accordion>
   <Accordion title="403 public_code_audit_tag_unprotected">
-    **Cause:** the GitLab tag isn't protected.
+    **Cause:** the GitLab tag isn't protected. (Branches and merge requests don't need to be protected.)
 
-    **Fix:** protect it in **Settings → Repository → Protected tags**, then run the job again.
+    **Fix:** protect the tag in **Settings → Repository → Protected tags**, then run the job again.
   </Accordion>
   <Accordion title="403 public_code_audit_workload_required">
-    **Cause:** the call used a token that isn't a GitHub Actions or GitLab CI workload token, such as a workspace API token.
+    **Cause:** the call used a token that isn't a GitHub Actions or GitLab CI workload token, such as a workspace API token or Kubernetes workload token.
 
     **Fix:** exchange the job's OIDC token as in the examples and use that `ct_wit_` token.
   </Accordion>
   <Accordion title="403 permission_missing">
-    **Cause:** the trust's service account has the **Viewer** role.
+    **Cause:** the trust's service account has the **Viewer** role, or the trust's **Allowed actions** doesn't include `cyber.audits.run`.
 
-    **Fix:** raise the account to **Developer** in **Settings → Workspace → Access → Service accounts**.
+    **Fix:** include `cyber.audits.run` in **Allowed actions** with **Edit trust**, and raise the service account to **Developer** in **Settings → Workspace → Access → Service accounts**.
   </Accordion>
   <Accordion title="404 public_code_audit_repository_not_found">
     **Cause:** the workspace's GitHub or GitLab connection can't reach the repository.
 
     **Fix:** give the connection access to the repository in [Connections](/guide/connections/overview), then run the job again.
+  </Accordion>
+  <Accordion title="409 public_code_audit_connection_choice_required">
+    **Cause:** more than one source connection in the workspace reaches this repository.
+
+    **Fix:** keep one GitHub or GitLab connection configured for this repository in [Connections](/guide/connections/overview), then run the job again.
   </Accordion>
   <Accordion title="403 APP_TURNED_OFF">
     **Cause:** Cyber is turned off for this workspace.
@@ -199,13 +223,13 @@ Errors use the [API error shape](/guide/api/errors#error-shape). Search for the 
 
     **Fix:** ask CloudThinker support, or whoever runs CloudThinker for your company, to turn it on.
   </Accordion>
-  <Accordion title="422 idempotency_key_missing">
-    **Cause:** the call had no `Idempotency-Key` header.
+  <Accordion title="422 idempotency_key_missing or invalid request body">
+    **Cause:** the call had no `Idempotency-Key` header, or the JSON body didn't provide exactly one of `tag`, `branch` or `pull_request`.
 
-    **Fix:** send one, built from the pipeline run, such as `gh-$GITHUB_RUN_ID` or `gl-$CI_PIPELINE_ID`.
+    **Fix:** send an `Idempotency-Key` built from the pipeline run (`gh-$GITHUB_RUN_ID` or `gl-$CI_PIPELINE_ID`) and include exactly one ref field (`tag`, `branch` or integer `pull_request`).
   </Accordion>
   <Accordion title="The token exchange fails">
-    The exchange errors, such as `claim_mismatch` or `event_not_allowed`, are covered in [OIDC Workload Access](/guide/api/workload-access#troubleshooting). A tag job needs the `push` event or pipeline source allowed on the trust.
+    The exchange errors, such as `claim_mismatch` or `event_not_allowed`, are covered in [OIDC Workload Access](/guide/api/workload-access#troubleshooting). Tag and branch jobs need `push` allowed on the trust; PR/MR jobs need `pull_request` or `merge_request_event` with only MR-safe actions (including `cyber.audits.run`).
   </Accordion>
 </AccordionGroup>
 

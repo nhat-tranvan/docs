@@ -1,0 +1,129 @@
+---
+title: TiDB
+description: "Connect a TiDB cluster so agents can review schemas, indexes, and query plans, and update one row after approval."
+icon: "/images/icons/tidb.svg"
+---
+
+import ApprovalDefault from '/snippets/approval-default.mdx';
+import ConnectionSecurity from '/snippets/connection-security.mdx';
+
+Connect a TiDB cluster so CloudThinker agents can review its schema, explain query plans, and find index problems. TiDB speaks the MySQL protocol, so the connection uses a MySQL-style **connection string** for a read-only user.
+
+## Prerequisites
+
+- An admin account that can run `CREATE USER` and `GRANT`.
+- TLS turned on for the TiDB SQL port, if you want traffic encrypted. Agents use TLS when the server offers it. Their reads ignore TLS settings you add to the connection string.
+- A network path from CloudThinker to the TiDB SQL port. On CloudThinker Cloud, allow CloudThinker's egress IPs (see [Reaching private services](/guide/connections/overview#reaching-private-services)). On a [self-hosted deployment](/guide/deployment/overview), allow your CloudThinker deployment.
+- Permission to edit connections in your workspace (workspace Admin).
+
+## Setup
+
+<Steps>
+  <Step title="Create a read-only user">
+    ```sql
+    CREATE USER 'cloudthinker_readonly'@'%' IDENTIFIED BY '<secure-password>';
+    GRANT SELECT, SHOW VIEW ON shop.* TO 'cloudthinker_readonly'@'%';
+    GRANT PROCESS ON *.* TO 'cloudthinker_readonly'@'%';
+    ```
+
+    Replace `shop` with your database.
+  </Step>
+  <Step title="Create a write user (optional)">
+    Only if agents may correct a value. Limit it to the tables you choose:
+
+    ```sql
+    CREATE USER 'cloudthinker_write'@'%' IDENTIFIED BY '<another-password>';
+    GRANT SELECT, UPDATE ON shop.settings TO 'cloudthinker_write'@'%';
+    ```
+  </Step>
+  <Step title="Add the connection in CloudThinker">
+    Open **Settings → Workspace → Connections**, click **Browse connections**, and select **TiDB**. Fill in the fields from [Connection details](#connection-details) and click **Connect**.
+
+    **Success state:** TiDB shows **Connected**. The test lists tables.
+  </Step>
+</Steps>
+
+## Connection details
+
+| Field | Required | Description | Example |
+|-------|----------|-------------|---------|
+| **Alias** | No | Short name for this database. Agents and Rules use it | `tidb-prod` |
+| **Description** | No | What this database is for. Agents read it to pick the right one | `Production orders database` |
+| **Connection string** | Yes | User, password, host, port, and database, for a read-only login | `<user>:<password>@db.example.com:4000/shop` |
+| **Write connection string (optional)** | No | A second login that may update rows. Leave it empty to stay read-only | Same format, different user |
+
+If the password contains `@`, `:`, `/`, or `#`, URL-encode it. For example, `@` becomes `%40`. You can connect several databases. Each one gets its own **Alias**.
+
+## Required permissions
+
+| To let agents | Grant |
+|---|---|
+| Read schemas, tables, and indexes | `SELECT, SHOW VIEW` on the database |
+| See other users' connections | `PROCESS` on `*.*` |
+| Update a row | `SELECT, UPDATE` on the table, for the separate write user |
+
+<Tip>
+Keep the main login read-only. Never grant `ALL PRIVILEGES`.
+</Tip>
+
+## Agent capabilities
+
+| Capability | What agents can do | Approval |
+|------------|--------------------|----------|
+| **Schema** | List tables, columns, and keys | No |
+| **Indexes** | Review indexes and find missing ones | No |
+| **Query plans** | Explain a query and where it reads too much | No |
+| **Connections** | List running queries | No |
+| **Update one value** | Change one value in one row, after checking the current value. Needs **Write connection string** | Yes |
+
+<ApprovalDefault />
+
+A row update works on a table with a single-column primary key. Without a **Write connection string**, agents can't change anything. Checks that depend on MySQL's own engine may be unavailable on TiDB, and agents say so.
+
+### Verify the connection
+
+```text
+List the tables in my TiDB database
+```
+
+Expect the tables in the database named in the connection string.
+
+### Example prompts
+
+```text
+Explain the plan for SELECT * FROM orders WHERE customer_id = 42
+Which TiDB tables have no index besides the primary key?
+What is running on TiDB right now?
+```
+
+## Troubleshooting
+
+<Accordion title="Connection refused or timed out">
+CloudThinker can't reach the host. Check the host, the port, and your firewall.
+</Accordion>
+
+<Accordion title="Access denied for user">
+The user, password, or host part doesn't match. Check the password is URL-encoded.
+</Accordion>
+
+<Accordion title="Unknown database">
+The database name at the end of the connection string is wrong, or the user can't see it.
+</Accordion>
+
+## Security
+
+<ConnectionSecurity />
+
+- **Private path**: connect over a private network you trust, with TLS turned on for the SQL port.
+- **Two logins**: a separate write user keeps every read on a read-only account.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="MySQL" icon="database" href="/guide/connections/mysql">
+    Connect a MySQL server the same way.
+  </Card>
+  <Card title="Approvals" icon="shield-check" href="/guide/approvals/overview">
+    Choose which changes wait for a person.
+  </Card>
+</CardGroup>
