@@ -1,45 +1,76 @@
 ---
 title: Run Commands on Connections
-description: "Run a read or an approved write on a workspace connection from your own code, without starting an agent run."
+description: "Run a read or an approved write on a workspace connection from the Public API, CLI, MCP, CI, or official SDKs without starting an agent run."
 icon: square-terminal
 ---
 
-Your code can run a script on a workspace [connection](/guide/connections/overview), such as `aws` or `kubectl` commands, with no agent run. CloudThinker uses the connection's saved credentials, so your script never holds a cloud key.
+Run a script on a workspace [connection](/guide/connections/overview), such as `aws`, `gcloud`, or `kubectl` commands, with no agent run. CloudThinker uses the connection's saved credentials inside its managed sandbox, so your code never holds a cloud key.
+
+This flow works across five surfaces over one Public API: **REST API**, **CloudThinker CLI**, **MCP Code Mode**, **CI (OIDC Workload Access)**, and the **[official SDKs](/guide/api/sdks)**.
 
 ## Prerequisites
 
-- An [API token](/guide/api/tokens). Reads need the **Viewer** role or higher. Writes need **Admin**.
+- An [API token](/guide/api/tokens) or a CLI / MCP sign-in. Reads need **Viewer** or higher. Writes need **Admin**.
 - `WORKSPACE_ID` and `CLOUDTHINKER_TOKEN` set in your shell, as in the [quickstart](/guide/api/quickstart).
 - For writes that need approval, a second person who is an [approver](/guide/approvals/approvers) and a workspace **Admin**.
 
 A CI job can do the same with an [OIDC workload token](/guide/api/workload-access#allowed-actions) that allows `connections.read` or `connections.write`.
 
-## Run a read
+## Run a read (REST API)
 
 <Steps>
   <Step title="Find a target">
-    ```bash
-    API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
-    curl -sS "$API/connections/targets" \
-      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
+        curl -sS "$API/connections/targets" \
+          -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $Api = "https://app.cloudthinker.io/api/public/v1/workspaces/$env:WORKSPACE_ID"
+        $Headers = @{ Authorization = "Bearer $env:CLOUDTHINKER_TOKEN" }
+        Invoke-RestMethod -Method Get -Uri "$Api/connections/targets" -Headers $Headers
+        ```
+      </Tab>
+    </Tabs>
 
     Each item is a connection you can use. Note its `prefix`, and check that `read_enabled` is `true`. For a write, check `write_enabled`. When `read_only` is `true`, `read_only_reason` says why.
   </Step>
   <Step title="Run the script">
-    ```bash
-    curl -sS -X POST "$API/connections/reads" \
-      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-      -H "Content-Type: application/json" \
-      -H "Idempotency-Key: $(uuidgen)" \
-      -d '{
-        "targets": ["aws"],
-        "script": "aws ec2 describe-instances --query \"Reservations[].Instances[].{Id:InstanceId,State:State.Name}\""
-      }'
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        curl -sS -X POST "$API/connections/reads" \
+          -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+          -H "Content-Type: application/json" \
+          -H "Idempotency-Key: $(uuidgen)" \
+          -d '{
+            "targets": ["aws"],
+            "script": "aws ec2 describe-instances --query \"Reservations[].Instances[].{Id:InstanceId,State:State.Name}\""
+          }'
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $ReadHeaders = @{
+          Authorization = "Bearer $env:CLOUDTHINKER_TOKEN"
+          "Content-Type" = "application/json"
+          "Idempotency-Key" = [guid]::NewGuid().ToString()
+        }
+        $ReadBody = @{
+          targets = @("aws")
+          script = 'aws ec2 describe-instances --query "Reservations[].Instances[].{Id:InstanceId,State:State.Name}"'
+        } | ConvertTo-Json
+        Invoke-RestMethod -Method Post -Uri "$Api/connections/reads" -Headers $ReadHeaders -Body $ReadBody
+        ```
+      </Tab>
+    </Tabs>
   </Step>
   <Step title="Read the result">
-    The call waits for the script and returns an execution. These are its main fields:
+    The call waits for the script and returns an execution:
 
     ```json
     {
@@ -68,72 +99,180 @@ A CI job can do the same with an [OIDC workload token](/guide/api/workload-acces
 
 Secrets in the output are masked. Only the account that started an execution can read it; anyone else gets `404`.
 
+## Use from CLI, MCP, CI, or an SDK
+
+<Tabs>
+  <Tab title="CLI (macOS / Linux)" icon="terminal">
+    ```bash
+    cloudthinker api connections.targets.list
+
+    cloudthinker api connections.reads.create \
+      --body '{"targets":["aws"],"script":"aws sts get-caller-identity --output json","timeout":60}'
+    ```
+  </Tab>
+  <Tab title="CLI (Windows PowerShell)" icon="windows">
+    ```powershell
+    cloudthinker api connections.targets.list
+
+    $Body = '{"targets":["aws"],"script":"aws sts get-caller-identity --output json","timeout":60}'
+    cloudthinker api connections.reads.create --body $Body
+    ```
+  </Tab>
+  <Tab title="MCP Code Mode" icon="/images/sdks/mcp.svg">
+    Connect to `https://app.cloudthinker.io/api/mcp` ([Code Mode guide](/guide/mcp/code-mode)), then pass this function as `code` to `execute`:
+
+    ```javascript
+    async () => {
+      const [ws] = ct.workspaces;
+      const targets = await ct.request({
+        method: "GET",
+        path: `/v1/workspaces/${ws}/connections/targets`,
+      });
+      const aws = targets.body.items.find((t) => t.prefix === "aws" && t.read_enabled);
+      if (!aws) throw new Error("No readable AWS connection found.");
+
+      const run = await ct.request({
+        method: "POST",
+        path: `/v1/workspaces/${ws}/connections/reads`,
+        body: {
+          targets: [aws.prefix],
+          script: "aws sts get-caller-identity --output json",
+          timeout: 60,
+        },
+      });
+      return { id: run.body.id, status: run.body.status, stdout: run.body.stdout };
+    }
+    ```
+  </Tab>
+  <Tab title="CI (OIDC)" icon="/images/sdks/githubactions.svg">
+    Mint a short-lived workload token with the `connections.read` action ([OIDC Workload Access](/guide/api/workload-access#allowed-actions)), then send `X-CloudThinker-Surface: cicd`:
+
+    ```bash
+    curl -sS -X POST "https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID/connections/reads" \
+      -H "Authorization: Bearer $CLOUDTHINKER_WORKLOAD_TOKEN" \
+      -H "X-CloudThinker-Surface: cicd" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: $(uuidgen)" \
+      -d '{"targets":["aws"],"script":"aws sts get-caller-identity --output json","timeout":60}'
+    ```
+  </Tab>
+  <Tab title="Official SDKs" icon="/images/sdks/typescript.svg">
+    Use the TypeScript, Python, Rust, or Go SDKs for typed clients, automatic idempotency keys, and cursor-streaming polling. See [Official SDKs](/guide/api/sdks).
+  </Tab>
+</Tabs>
+
 ## Poll or cancel a long script
 
-Send `"run_in_background": true`, then poll the execution:
+Send `"run_in_background": true`, then poll until `status` is no longer `running`:
 
-```bash
-curl -sS "$API/connections/executions/$EXECUTION_ID?since=0" \
-  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    curl -sS "$API/connections/executions/$EXECUTION_ID?since=0" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
 
-Background output arrives in `output`, not `stdout`. Pass the last `next_cursor` as `since` to get only new output. Stop when `status` is no longer `running`.
+    # Cancel a running background execution
+    curl -sS -X POST "$API/connections/executions/$EXECUTION_ID/cancel" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+      -H "Idempotency-Key: $(uuidgen)"
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    Invoke-RestMethod -Method Get -Uri "$Api/connections/executions/$ExecId?since=0" -Headers $Headers
 
-To stop the script, call `cancel`. It works only on a background execution that is still running:
+    # Cancel a running background execution
+    $CancelHeaders = @{
+      Authorization = "Bearer $env:CLOUDTHINKER_TOKEN"
+      "Idempotency-Key" = [guid]::NewGuid().ToString()
+    }
+    Invoke-RestMethod -Method Post -Uri "$Api/connections/executions/$ExecId/cancel" -Headers $CancelHeaders
+    ```
+  </Tab>
+</Tabs>
 
-```bash
-curl -sS -X POST "$API/connections/executions/$EXECUTION_ID/cancel" \
-  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-  -H "Idempotency-Key: $(uuidgen)"
-```
+Background output arrives in `output`, not `stdout`. Pass the highest `next_cursor` as `since` on each poll to get only new output.
 
 ## Run a write
 
-Your workspace's [Rules](/guide/approvals/rules) and [Approval mode](/guide/approvals/approval-mode) decide every write. An allowed write runs at once. A refused write returns `denied`. Any other write waits for a person.
+Your workspace's [Rules](/guide/approvals/rules) and [Approval mode](/guide/approvals/approval-mode) decide every write. An allowed write runs at once. A refused write returns `denied`. Any other write waits for a second person.
+
+Interactive clients prompt before sending `connections.writes.create`: the CLI asks `[y/N]` (or requires `--yes` in scripts), and MCP Code Mode prompts via form confirmation. Client confirmation never replaces server policy approval.
 
 <Steps>
   <Step title="Request the write">
-    ```bash
-    curl -sS -X POST "$API/connections/writes" \
-      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-      -H "Content-Type: application/json" \
-      -H "Idempotency-Key: $(uuidgen)" \
-      -d '{
-        "targets": ["aws"],
-        "script": "aws ec2 create-tags --resources <instance-id> --tags Key=Owner,Value=platform",
-        "reasoning": "Add the missing Owner tag for cost allocation."
-      }'
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        curl -sS -X POST "$API/connections/writes" \
+          -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+          -H "Content-Type: application/json" \
+          -H "Idempotency-Key: $(uuidgen)" \
+          -d '{
+            "targets": ["aws"],
+            "script": "aws ec2 create-tags --resources <instance-id> --tags Key=Owner,Value=platform",
+            "reasoning": "Add the missing Owner tag for cost allocation."
+          }'
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $WriteHeaders = @{
+          Authorization = "Bearer $env:CLOUDTHINKER_TOKEN"
+          "Content-Type" = "application/json"
+          "Idempotency-Key" = [guid]::NewGuid().ToString()
+        }
+        $WriteBody = @{
+          targets = @("aws")
+          script = "aws ec2 create-tags --resources <instance-id> --tags Key=Owner,Value=platform"
+          reasoning = "Add the missing Owner tag for cost allocation."
+        } | ConvertTo-Json
+        Invoke-RestMethod -Method Post -Uri "$Api/connections/writes" -Headers $WriteHeaders -Body $WriteBody
+        ```
+      </Tab>
+    </Tabs>
 
     When `status` is `awaiting_approval`, save `id` and `approval_request_id`. Nothing has run yet.
   </Step>
   <Step title="Have a second person approve it">
-    Another person answers with their own sign-in, never the requester or a service account. With the [CLI](/guide/cli/overview) logged in to the workspace, they run:
+    Another person answers with their own sign-in, never the requester, a service account, or an MCP client. With the [CLI](/guide/cli/overview) logged in to the workspace, they run:
 
     ```bash
-    cloudthinker api approvals.requests.decide <approval-request-id> --set decision=approve
+    cloudthinker approvals approve <approval-request-id> --reason "Verified target and tag."
     ```
 
-    To refuse, they send `--set decision=deny --set reason="<why>"` instead.
+    To refuse, they run `cloudthinker approvals deny <approval-request-id> --reason "<why>"`.
   </Step>
   <Step title="Resume the write">
-    Approval alone doesn't run the script. The requester resumes it:
+    Approval alone does not run the script. The original requester resumes it once:
 
-    ```bash
-    curl -sS -X POST "$API/connections/writes/$EXECUTION_ID/resume" \
-      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
-      -H "Content-Type: application/json" \
-      -H "Idempotency-Key: $(uuidgen)" \
-      -d '{}'
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        curl -sS -X POST "$API/connections/writes/$EXECUTION_ID/resume" \
+          -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+          -H "Content-Type: application/json" \
+          -H "Idempotency-Key: $(uuidgen)" \
+          -d '{}'
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $ResumeHeaders = @{
+          Authorization = "Bearer $env:CLOUDTHINKER_TOKEN"
+          "Content-Type" = "application/json"
+          "Idempotency-Key" = [guid]::NewGuid().ToString()
+        }
+        Invoke-RestMethod -Method Post -Uri "$Api/connections/writes/$ExecId/resume" -Headers $ResumeHeaders -Body '{}'
+        ```
+      </Tab>
+    </Tabs>
 
     **Success state:** `status` is `succeeded`, or `running` for a background write that you then poll.
   </Step>
 </Steps>
 
-The approval and the resume must both happen **within one hour** of the request. `expires_at` shows the exact time. After that, send a new request.
-
-A write resumes only once, with the script that was approved. Before it runs, CloudThinker checks your role, the connection's settings and the time limit again.
+The approval and the resume must both happen **within one hour** of the request (`expires_at`). A write resumes only once, with the exact script that was approved, after CloudThinker re-checks your role, the connection's settings, and the deadline.
 
 ## When the outcome is unknown
 
@@ -198,16 +337,16 @@ Errors use the [API error shape](/guide/api/errors#error-shape). Search for the 
 ## Related
 
 <CardGroup cols={2}>
-  <Card title="Approvals for API Runs" icon="shield-check" href="/guide/api/approvals">
-    See who can answer a request and how.
+  <Card title="Official SDKs" icon="code" href="/guide/api/sdks">
+    Install TypeScript, Python, Rust, or Go SDKs.
   </Card>
-  <Card title="API Errors" icon="triangle-exclamation" href="/guide/api/errors">
-    Retry safely and read every error code.
+  <Card title="MCP Code Mode" icon="/images/sdks/mcp.svg" href="/guide/mcp/code-mode">
+    Call Connections directly from Claude Code and MCP clients.
   </Card>
-  <Card title="OIDC Workload Access" icon="id-badge" href="/guide/api/workload-access">
+  <Card title="OIDC Workload Access" icon="/images/sdks/githubactions.svg" href="/guide/api/workload-access">
     Call this API from CI with no stored token.
   </Card>
-  <Card title="API reference" icon="book" href="/api-reference/connections/targets-list">
-    See every field of the Connections calls.
+  <Card title="Approvals for API Runs" icon="shield-check" href="/guide/api/approvals">
+    See who can answer a request and how.
   </Card>
 </CardGroup>
