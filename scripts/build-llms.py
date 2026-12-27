@@ -31,6 +31,14 @@ out = [
     "Four products: Resolve (incidents), Review (code changes), Cyber (application security) and Optimize (cloud cost). "
     "Customize (your rules, runbooks and tools) and Automation (scheduled and event-driven runs) shape and schedule them.",
     "",
+    "Machine-readable endpoints: "
+    "[Docs MCP](https://docs.cloudthinker.io/mcp) · "
+    "[Full Docs Corpus](https://docs.cloudthinker.io/llms-full.txt) · "
+    "[Semantic Search API](https://docs.cloudthinker.io/.well-known/search?q={query}) · "
+    "[WebMCP Discovery](https://cloudthinker.io/.well-known/webmcp.json) · "
+    "[Verified Benchmarks](https://cloudthinker.io/benchmarks.json) · "
+    "[Product Overview](https://cloudthinker.io/llms-full.txt)",
+    "",
 ]
 
 
