@@ -774,7 +774,6 @@
             guide: 'https://docs.cloudthinker.io/guide/mcp/webmcp',
             marketingSiteDiscovery: 'https://cloudthinker.io/.well-known/webmcp.json',
             docsOrigin: 'https://docs.cloudthinker.io',
-            appOrigin: 'https://app.cloudthinker.io',
           },
           verificationAndBenchmarks: {
             benchmarksJson: 'https://cloudthinker.io/benchmarks.json',
