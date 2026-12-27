@@ -5,8 +5,10 @@ The backend spec is the source of truth. Its summaries read well in the CLI
 (`Read the calling token: user, scopes, ...`) but make long Mintlify slugs. This
 adds an `x-mint` block per operation: the URL comes from the operationId
 (`chat.runs.create` -> /api-reference/chat/runs-create) and the page title is the
-summary before its first colon. Each page names its scope, and
-snippets/api-areas.mdx lists the areas from the spec tags for the overview.
+summary before its first colon. Each page names the permission it needs and the
+lowest workspace role that has it, and snippets/api-areas.mdx lists the areas from
+the spec tags for the overview. ROLES mirrors `ROLE_PERMS` in the backend's
+`app/core/authz.py`; the script stops on a permission it doesn't know.
 
 Usage: python3 scripts/sync-openapi.py <path to public-v1.json>
   e.g. git -C ../../ct show origin/develop:backend/app/features/public_api/spec/public-v1.json > /tmp/x.json
@@ -22,10 +24,34 @@ METHODS = {"get", "post", "put", "patch", "delete"}
 SKIP_AREAS = {"token"}  # a utility call, not a product area
 
 
-def scope_line(scope: str | None) -> str:
-    if scope is None:
-        return "**Scope:** none. Any valid token can call this."
-    return f"**Scope:** `{scope}`. See [API Tokens](/guide/api/tokens#scopes)."
+# Lowest role that holds each permission a public operation uses.
+ROLES = {
+    "Viewer": {
+        "agent_policy:view", "agents:view", "appsec:view", "code_review:view",
+        "connectors:view", "costops:view", "incidents:view", "operate:view",
+        "pulse:view", "webhooks:view",
+    },
+    "Developer": {"appsec:run", "chat:stream", "code_review:resolve", "signals:create"},
+    "Admin": {
+        "agent_policy:edit", "connectors:edit", "guardrails_workspace:edit",
+        "incidents:edit", "webhooks:manage",
+    },
+    "organization Admin": {"org:billing:view", "org:view"},
+}
+# Descriptions that name a server setting instead of the behavior.
+DESCRIPTION_FIXES = {" (governed by PUBLIC_API_CONNECTION_WRITE_ENABLED)": ""}
+
+
+def permission_line(permission: str | None) -> str:
+    if permission is None:
+        return "**Permission:** none. Any valid token can call this."
+    role = next((name for name, perms in ROLES.items() if permission in perms), None)
+    if role is None:
+        sys.exit(f"unknown permission {permission}: add it to ROLES from app/core/authz.py")
+    return (
+        f"**Permission:** `{permission}`. **Lowest role:** {role}. "
+        "See [API Tokens](/guide/api/tokens#roles-and-permissions)."
+    )
 
 
 def short_title(summary: str) -> str:
@@ -40,7 +66,10 @@ def href(operation_id: str) -> str:
 def main() -> None:
     if len(sys.argv) != 2:
         sys.exit(__doc__)
-    spec = json.loads(Path(sys.argv[1]).read_text())
+    raw = Path(sys.argv[1]).read_text()
+    for old, new in DESCRIPTION_FIXES.items():
+        raw = raw.replace(old, new)
+    spec = json.loads(raw)
     seen: set[str] = set()
     first_page: dict[str, str] = {}
     for path_item in spec["paths"].values():
@@ -55,7 +84,7 @@ def main() -> None:
             op["x-mint"] = {
                 "href": url,
                 "metadata": {"title": title, "sidebarTitle": title},
-                "content": scope_line(op.get("x-scope")),
+                "content": permission_line(op.get("x-permission")),
             }
             first_page.setdefault(op["tags"][0], url)
     OUT.write_text(json.dumps(spec, indent=2, ensure_ascii=False) + "\n")

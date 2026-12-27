@@ -78,34 +78,48 @@ While it waits, the terminal shows `Waiting for approval: … elapsed, code expi
 
 ## Work with several workspaces
 
-Log in once per workspace. Each login is stored by host and workspace, so logging in to a second workspace keeps the first.
+Switch to any workspace in the same organization with `workspace use`. It needs no new browser login. For a workspace in another organization, run `cloudthinker login` again and choose it in the browser. The CLI keeps both logins.
 
 | To | Run |
 | --- | --- |
+| List the workspaces you can access, with your role | `cloudthinker workspace ls` |
+| Switch to another workspace in this organization | `cloudthinker workspace use Production` |
 | List saved workspace logins and see the active one | `cloudthinker auth status` |
 | Make another saved login the active one | `cloudthinker auth switch Production` |
 | Use a workspace for one command | `cloudthinker --workspace Production whoami` |
-| Use a workspace for the whole shell session | `export CLOUDTHINKER_WORKSPACE=Production` |
+| Use a workspace for the whole shell session | `export CLOUDTHINKER_WORKSPACE=Production`<br />PowerShell: `$env:CLOUDTHINKER_WORKSPACE = "Production"` |
 
-`--workspace`, `auth switch`, and `CLOUDTHINKER_WORKSPACE` take a workspace ID or the exact workspace name. Quote names that contain spaces. `--workspace` goes before the command name:
+`--workspace`, `workspace use`, `auth switch`, and `CLOUDTHINKER_WORKSPACE` take a workspace ID or the exact workspace name. Quote names that contain spaces. `--workspace` goes before the command name:
 
 ```bash
 cloudthinker --workspace 11111111-1111-4111-8111-111111111111 chat -p "Check the error budget"
 ```
 
+To use the same workspace for everyone in a repository, add a [`.cloudthinker.yaml`](/guide/cli/configuration#settings-for-one-repository).
+
 ### Use a custom host
 
-To use a host other than `https://app.cloudthinker.io`, run `cloudthinker login --url <origin>` once. Later commands remember it. You can also set `CLOUDTHINKER_URL`. See the [CLI reference](/guide/cli/reference#environment-variables).
+To use a host other than `https://app.cloudthinker.io`, run `cloudthinker login --url <origin>` once. Later commands remember it. You can also set `CLOUDTHINKER_URL`. See [Environment variables](/guide/cli/configuration#environment-variables).
+
+## Allow deletes from the CLI
+
+A normal login can't delete Vault keys or disconnect a connection. Allow it once, in your browser:
+
+```bash
+cloudthinker auth refresh --scope vault:delete        # for vault delete
+cloudthinker auth refresh --scope connections:delete  # for connections disconnect
+```
+
+Your workspace role must also allow the delete. To go back to the normal login, run `cloudthinker auth refresh --reset-scopes`. Over SSH, add `--device-auth`.
 
 ## Authenticate a script or CI job
 
-A pipeline has no browser, so it can't approve a login. Give it a [service account](/guide/api/tokens#service-accounts) token or a [personal API token](/guide/api/tokens) in `CLOUDTHINKER_TOKEN` instead. See [Use CloudThinker in CI/CD](/guide/api/ci-cd).
+A pipeline has no browser, so it can't approve a login. Give it a [workspace API token](/guide/api/tokens) in `CLOUDTHINKER_TOKEN` instead. See [Use CloudThinker in CI/CD](/guide/api/ci-cd).
 
 | Method | Use it when |
 | --- | --- |
-| Service account token in `CLOUDTHINKER_TOKEN` (recommended) | A CI job. The `ct_sat_` token acts as the service account, not as a person, and lasts until it expires or an Admin revokes it |
-| Personal API token in `CLOUDTHINKER_TOKEN` | A script of your own. The `ct_pat_` token acts as you, limited to the scopes you picked and your own role |
-| `cloudthinker login --token < token.txt` | A job that should keep a saved login. It reads a personal API token (`ct_pat_`) from stdin, never from the command line, checks it with the server, and saves it for each workspace it covers. It prints `Logged in with an access token. Active workspace: …`, the token's scopes, and its expiry |
+| Workspace API token in `CLOUDTHINKER_TOKEN` (recommended) | A CI job or script. The `ct_sat_` token acts as its service account, not as a person, and lasts until it expires or an Admin revokes it. A workspace Admin creates it in **Settings → Workspace → Access** |
+| `cloudthinker login --token < token.txt`<br />PowerShell: `Get-Content token.txt \| cloudthinker login --token` | A job that should keep a saved login. It reads a workspace API token (`ct_sat_`) or a [workload token](/guide/api/workload-access) (`ct_wit_`) from stdin, never from the command line, checks it with the server, and saves it for each workspace it covers. The CLI never refreshes it |
 | Log in on the runner | The job runs on a runner you control. Run `cloudthinker login --device-auth` on it once. The saved login refreshes itself |
 | Short-lived token from `auth token` in `CLOUDTHINKER_TOKEN` | A short job gets a 30-minute token from a wrapper. The CLI never refreshes it, so the job fails with [exit code 3](/guide/cli/reference#exit-codes) once it expires |
 | `cloudthinker auth token` (for another tool) | Another tool needs a bearer. The command prints the current access token on stdout and nothing else, refreshing it first if it is close to expiry |
@@ -114,15 +128,26 @@ A pipeline has no browser, so it can't approve a login. Give it a [service accou
 A runner login acts as the person who logged in, so every job on that runner runs with their access. Prefer a service account token. To revoke it, run `cloudthinker logout` on the runner.
 </Warning>
 
-```bash
-# Short job: a wrapper hands the CLI a fresh token
-export CLOUDTHINKER_TOKEN="$(cloudthinker auth token)"
-cloudthinker chat -p "Summarize last night's failed runs" --json
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    # Short job: a wrapper hands the CLI a fresh token
+    export CLOUDTHINKER_TOKEN="$(cloudthinker auth token)"
+    cloudthinker chat -p "Summarize last night's failed runs" --json
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    # Short job: a wrapper hands the CLI a fresh token
+    $env:CLOUDTHINKER_TOKEN = cloudthinker auth token
+    cloudthinker chat -p "Summarize last night's failed runs" --json
+    ```
+  </Tab>
+</Tabs>
 
 The token from `cloudthinker auth token` authenticates as you until it expires. Treat it like a password: never log it, commit it, or paste it into a chat.
 
-The token already names its workspace, so every command except `review setup` and `doctor`, `cloudthinker api` included, exits with [code 2](/guide/cli/reference#exit-codes) when `--workspace` or `CLOUDTHINKER_WORKSPACE` is set beside `CLOUDTHINKER_TOKEN`. Unset `CLOUDTHINKER_WORKSPACE` before you export the token. An API token (`ct_pat_` or `ct_sat_`) works with `cloudthinker chat`, `cloudthinker incident ls` and `incident status`, the public API commands, and [`cloudthinker api`](/guide/cli/api#pick-the-workspace); most other commands need a login or a token from `auth token`.
+The token already names its workspace, so every command except `review setup` and `doctor`, `cloudthinker api` included, exits with [code 2](/guide/cli/reference#exit-codes) when `--workspace` or `CLOUDTHINKER_WORKSPACE` is set beside `CLOUDTHINKER_TOKEN`. Unset `CLOUDTHINKER_WORKSPACE` before you export the token. A workspace API token works with `cloudthinker chat`, `cloudthinker incident ls` and `incident status`, the public API commands, and [`cloudthinker api`](/guide/cli/api#pick-the-workspace); most other commands need a login or a token from `auth token`.
 
 ## Where credentials live
 
@@ -132,6 +157,7 @@ The CLI writes credentials as plain JSON to one file, readable only by your user
 | --- | --- |
 | macOS | `~/Library/Application Support/cloudthinker/credentials.json` |
 | Linux | `$XDG_CONFIG_HOME/cloudthinker/credentials.json`, or `~/.config/cloudthinker/credentials.json` when that variable isn't set |
+| Windows | `$env:APPDATA\cloudthinker\credentials.json` |
 | Any, when `CLOUDTHINKER_CONFIG_DIR` is set | `$CLOUDTHINKER_CONFIG_DIR/credentials.json`. `whoami` then prints the credentials path |
 
 The file holds every workspace login, keyed by host and workspace.
@@ -151,10 +177,13 @@ Logout asks the server to revoke the credential, then deletes it from the local 
 
 <AccordionGroup>
   <Accordion title="A command says you are not logged in (exit code 3)">
-    The credential is missing or expired, or the server refused access. Run `cloudthinker login` again. In a non-interactive shell, the CLI never opens a browser: it prints the login command to run and stops.
+    The credential is missing or expired, or you have no access to the workspace. Run `cloudthinker login` again. In a non-interactive shell, the CLI never opens a browser: it prints the login command to run and stops.
   </Accordion>
   <Accordion title="CLOUDTHINKER_TOKEN is rejected, or auth switch has no effect">
-    The environment token outranks stored credentials, so logging in again or running `auth switch` changes nothing. Replace the token, or run `unset CLOUDTHINKER_TOKEN` and use your saved logins.
+    The environment token outranks stored credentials, so logging in again or running `auth switch` changes nothing. Replace the token, or run `unset CLOUDTHINKER_TOKEN` (PowerShell: `Remove-Item Env:CLOUDTHINKER_TOKEN`) and use your saved logins.
+  </Accordion>
+  <Accordion title="A delete is refused with exit code 7">
+    The login doesn't allow deletes yet, or your role doesn't. See [Allow deletes from the CLI](#allow-deletes-from-the-cli).
   </Accordion>
   <Accordion title="Browser consent timed out">
     The consent link is valid for five minutes. Run `cloudthinker login` again, or use `cloudthinker login --device-auth` to approve from another device.
@@ -171,6 +200,6 @@ Logout asks the server to revoke the credential, then deletes it from the local 
     Send prompts from scripts and CI with the credential you just set up.
   </Card>
   <Card title="CLI Reference" icon="book" href="/guide/cli/reference">
-    Every flag, environment variable, and exit code.
+    Commands, main flags, and exit codes.
   </Card>
 </CardGroup>

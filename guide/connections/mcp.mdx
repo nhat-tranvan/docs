@@ -1,194 +1,257 @@
 ---
-title: MCP
-description: "Connect your own MCP server so CloudThinker agents can call its tools next to the built-in connections."
+title: Custom MCP and API Connections
+description: "Connect a tool that isn't in the catalog: an MCP server by URL or OAuth, an OpenAPI spec, or any API that uses a key."
 icon: "/images/icons/mcp.svg"
 ---
 
 import ConnectionSecurity from '/snippets/connection-security.mdx';
 
-Model Context Protocol (MCP) is an open standard for exposing tools to AI agents. If you run an MCP server, for example in front of an internal metrics API, a ticketing system, or a legacy service, you can add it as a custom [connection](/guide/connections/overview) and every tool it serves becomes a tool agents can call.
+If a service isn't in the [connection catalog](/guide/connections/overview#connection-catalog), you can still connect it yourself. Use an MCP server (Model Context Protocol, an open standard for giving AI agents tools), an OpenAPI spec, or an API key.
+
+## Choose a way to connect
+
+Open **Settings → Workspace → Connections** and click **Create**. The menu has five options:
+
+| Option | Use it when | What agents get |
+|---|---|---|
+| **Add MCP by URL** | The MCP server signs people in with OAuth | The server's tools |
+| **Custom MCP** | The MCP server takes a token in a header, or needs no sign-in | The server's tools |
+| **Import MCP by JSON** | You already have an `mcpServers` config from another AI tool | One connection per server |
+| **OpenAPI Spec** | The service has an OpenAPI 3.x or Swagger 2.0 spec | One tool per endpoint |
+| **Custom API** | The service has only an API and a key | The key, for scripts agents write |
 
 ## Prerequisites
 
-- An MCP server that speaks **Streamable HTTP** or **Server-Sent Events** (SSE), reachable from the internet. To limit who can reach it, allowlist CloudThinker's egress IPs. These docs don't publish CloudThinker's egress IP list: ask your CloudThinker contact, or [contact us](https://cloudthinker.io/contact).
-- The server's endpoint URL, for example `https://mcp.example.com/mcp`.
-- A credential for your server, if it requires one. Issue one only for CloudThinker (see [Required permissions](#required-permissions)).
-- Permission to edit connections in your workspace.
+- Permission to edit connections in your workspace (workspace Admin).
+- An address CloudThinker can reach. Private and `localhost` addresses are rejected. To limit who can reach your server, allow CloudThinker's egress IPs. These docs don't publish CloudThinker's egress IP list: ask your CloudThinker contact, or [contact us](https://cloudthinker.io/contact).
+- For MCP, a server that speaks **Streamable HTTP** or **SSE** (server-sent events). CloudThinker can't start a server that runs as a local command.
 
-<Note>
-CloudThinker reaches your server over the public internet and authenticates with static HTTP headers you set on the connection, usually an `Authorization` header with a token your server checks. The MCP form has no OAuth sign-in, so a server that only accepts OAuth can't be connected.
-</Note>
+<Warning>
+Connect only servers you trust. A tool's result becomes part of the conversation, so a harmful server can try to steer the agent.
+</Warning>
 
-## Setup
+## Add an MCP server by URL with OAuth
 
 <Steps>
-  <Step title="Open the MCP form">
-    Open **Settings → Workspace → Connections**, click **Add**, and choose **Custom MCP server**. The **Create MCP connection** dialog opens.
+  <Step title="Open the form">
+    Click **Create → Add MCP by URL**.
   </Step>
-  <Step title="Fill in the server details">
-    - **URL**: the server endpoint, such as `https://mcp.example.com/mcp`. See [Server URL rules](#server-url-rules).
-    - **Connection name**: a name your team will recognize, such as `Internal metrics`.
-    - **Prefix**: a short handle for this server, such as `metrics`. Tools appear as `metrics__tool_name`, and you'll see the prefix in approval requests and Rules.
-    - **Description**: optional, up to 500 characters.
-    - **Transport type**: **Streamable HTTP** or **Server-Sent Events**, whichever your server speaks.
+  <Step title="Enter the name and address">
+    - **Server name**: a name your team will recognize, such as `Internal metrics`. It also sets the tool prefix. Click **Edit** next to the prefix to change it.
+    - **Server URL**: the server's endpoint, such as `https://mcp.example.com/mcp`.
   </Step>
-  <Step title="Add headers">
-    Under **Headers (optional)**, click **Add header** for each header your server needs, and enter its **Key** and **Value**, for example `Authorization` and `Bearer <your-token>`. CloudThinker sends these headers on every request. Header keys must be unique.
-  </Step>
-  <Step title="Adjust timeouts if needed">
-    Open **Advanced settings** only if your tools run long queries:
+  <Step title="Add a client only if the server needs one">
+    Most servers register CloudThinker on their own. If yours doesn't, open **Advanced settings** and enter the **OAuth Client ID (optional)**, and the **OAuth Client Secret (optional)** if you have one. When you create that client at the provider, use this redirect address, with your own CloudThinker address in front:
 
-    - **Timeout (seconds)**: how long to wait for the server to respond. Default 30, allowed 0.1 to 300.
-    - **SSE Read Timeout (seconds)**: how long to wait on the event stream. Default 300, allowed 1 to 600.
+    ```text
+    https://app.cloudthinker.io/mcp-connection/oauth/callback
+    ```
   </Step>
-  <Step title="Create">
-    Click **Create**. CloudThinker contacts the server and loads its tool list.
+  <Step title="Sign in">
+    Click **Continue with OAuth** and approve access in the pop-up window.
 
-    **Success state:** the connection shows **Connected** on the **Connected** tab, and its detail panel shows the transport and URL under **Server config**. If it fails, a **Connection error** alert explains why. See [Troubleshooting](#troubleshooting).
+    **Success state:** you see **OAuth authorized. Testing connection…**, then the connection shows **Connected**.
   </Step>
 </Steps>
 
-<Warning>
-Don't put credentials in the URL (`https://user:password@host/mcp`). The form rejects it. For basic auth, add a header with key `Authorization` and value `Basic <base64 of user:password>`.
-</Warning>
+If the sign-in expires later, the connection shows **Error**. Open it and click **Connect** to sign in again.
 
-## Connection details
-
-| Field | Required | Description | Example |
-|-------|----------|-------------|---------|
-| **Connection name** | Yes | A name your team will recognize | `Internal metrics` |
-| **Description** | No | Up to 500 characters | `Internal metrics API` |
-| **Prefix** | Yes | Short handle. Tools appear as `prefix__tool_name` | `metrics` |
-| **Transport type** | Yes | **Streamable HTTP** or **Server-Sent Events** | **Streamable HTTP** |
-| **URL** | Yes | The server endpoint. See [Server URL rules](#server-url-rules) | `https://mcp.example.com/mcp` |
-| **Headers (optional)** | No | One **Key** and **Value** per header, sent on every request | `Authorization` / `Bearer <your-token>` |
-| **Timeout (seconds)** | Yes, prefilled, under **Advanced settings** | Wait for a response. Default 30, allowed 0.1 to 300 | `30` |
-| **SSE Read Timeout (seconds)** | Yes, prefilled, under **Advanced settings** | Wait on the event stream. Default 300, allowed 1 to 600 | `300` |
-
-### Server URL rules
-
-| URL | Result |
-|---|---|
-| `https://mcp.example.com/mcp` | Recommended. The certificate must come from a public certificate authority. Self-signed certificates are rejected. |
-| `http://203.0.113.10:8000/mcp` | Accepted, with the warning "Not encrypted. Headers and tool results are sent as plain text." Your token travels unencrypted. |
-| `http://localhost:8000/mcp`, `http://10.0.0.5/mcp`, `http://192.168.1.20/mcp` | Rejected. CloudThinker can't reach loopback, private, or cloud metadata addresses. |
-| A host name that resolves to a private address | Rejected, even if it looks public. |
-
-<Warning>
-There's no workspace setting that blocks `http://` URLs. Use `https://` for any server that takes a token, and [add HTTPS](#add-https-with-a-reverse-proxy) if it only speaks HTTP.
-</Warning>
-
-### Add HTTPS with a reverse proxy
-
-If your server only speaks HTTP, put a reverse proxy in front of it. With [Caddy](https://caddyserver.com/docs/install):
+## Add an MCP server with a token
 
 <Steps>
-  <Step title="Point DNS at the server">
-    Create a DNS `A` record, such as `mcp.example.com`, that points to the server's public IP.
+  <Step title="Open the form">
+    Click **Create → Custom MCP**.
   </Step>
-  <Step title="Configure Caddy">
-    Save this as your `Caddyfile`, replacing the port with the one your MCP server listens on:
+  <Step title="Fill in the server details">
+    Enter the **Server name** and **Server URL**. Leave **Transport type** on **Auto-detect**, unless you know the server needs **Streamable HTTP** or **SSE**.
+  </Step>
+  <Step title="Add headers">
+    Add one row for each header the server needs. For example, use `Authorization` as the header name and `Bearer <your-token>` as the value. CloudThinker sends these headers with every request.
+  </Step>
+  <Step title="Save and test">
+    Click **Save and Test**.
 
-    ```text
-    mcp.example.com {
-        reverse_proxy localhost:8000
+    **Success state:** the connection shows **Connected**, and its page lists the number of agent tools.
+  </Step>
+</Steps>
+
+## Import MCP servers from JSON
+
+<Steps>
+  <Step title="Paste the config">
+    Click **Create → Import MCP by JSON** and paste your config. It can use `mcpServers`, `servers`, or a single server with a `url`:
+
+    ```json
+    {
+      "mcpServers": {
+        "metrics": {
+          "url": "https://mcp.example.com/mcp",
+          "headers": { "Authorization": "Bearer <your-token>" }
+        }
+      }
     }
     ```
   </Step>
-  <Step title="Start Caddy">
-    Open ports 80 and 443 and start Caddy. It requests a public certificate on its own.
+  <Step title="Preview and import">
+    Click **Preview** to see which servers can be imported, then click the import button.
 
-    **Success state:** `https://mcp.example.com` loads in a browser with a valid certificate. Enter `https://mcp.example.com/mcp` as the **URL**.
+    **Success state:** each server appears as its own connection.
   </Step>
 </Steps>
 
+You can import up to 25 servers at a time. Entries with a `command` are skipped, because they run on your computer. Host those servers over Streamable HTTP or SSE first, then use their URL.
+
+## Import an OpenAPI spec
+
+<Steps>
+  <Step title="Add the spec">
+    Click **Create → OpenAPI Spec**. Enter a **Name**, then choose **Spec URL** or **Paste JSON or YAML**.
+  </Step>
+  <Step title="Preview the endpoints">
+    Click **Preview endpoints**. Each one shows **Read** or **Write · approval**.
+  </Step>
+  <Step title="Choose the sign-in">
+    Under **Authentication**, pick **None**, **Bearer token**, **API key**, or **Basic auth**. An API key can go in a header, `X-API-Key` by default, or in the address.
+  </Step>
+  <Step title="Create and test">
+    Click **Create and Test**.
+
+    **Success state:** the connection shows **Connected**, and its page shows the spec address and the number of agent tools.
+  </Step>
+</Steps>
+
+A spec can be up to 2 MiB. CloudThinker imports the first 100 endpoints, so trim a larger spec to the ones agents need. If the spec has no server address, set **Base URL (optional)** under the advanced settings.
+
+## Connect any API with a key
+
+<Steps>
+  <Step title="Describe the API">
+    Click **Create → Custom API**. Enter a **Name** and a **Description**. Agents read the description to learn when and how to use the API, so include the main endpoints or a link to its docs.
+  </Step>
+  <Step title="Add the secrets">
+    Add a **Secret name**, such as `BILLING_API_KEY`, and its **Value**. You can add up to 50. Agents use a secret by its name in a script. They're told never to print the value.
+  </Step>
+  <Step title="Create and test">
+    Set **Base URL (optional)** under the advanced settings so CloudThinker can check the address, then click **Create and Test**.
+
+    **Success state:** the connection shows **Connected**. This means the secrets are saved and the address answers. It doesn't prove that the key is right, so run the [verify prompt](#verify-the-connection).
+  </Step>
+</Steps>
+
+## Connection details
+
+To change a saved MCP connection, open it and click **Edit**.
+
+| Field | Description |
+|---|---|
+| **URL** | The server endpoint, up to 2,048 characters |
+| **Connection name** | The name your team sees |
+| **Prefix** | Tools appear to agents as `prefix__tool_name` |
+| **Description** | Up to 500 characters. Agents read it |
+| **Transport type** | **Auto-detect**, **Streamable HTTP**, or **SSE** |
+| **Headers (optional)** | Up to 50 headers, sent with every request |
+| **Timeout (seconds)** | How long to wait for an answer. 30 by default, from 0.1 to 300 |
+| **SSE Read Timeout (seconds)** | How long to wait on an event stream. 300 by default, from 1 to 600 |
+
+### Add a test tool
+
+A plain test only checks that CloudThinker can sign in and load the tool list. To prove the server can also return data, choose a test tool. In the **Edit** dialog, click **Find read-only tools**, choose one, and fill in its inputs. Every later test runs that tool too.
+
+### Server address rules
+
+| Address | Result |
+|---|---|
+| `https://mcp.example.com/mcp` | Recommended. The certificate must come from a public certificate authority. |
+| `http://203.0.113.10:8000/mcp` | Accepted, with the warning "Not encrypted. Headers and tool results are sent as plain text." |
+| `http://localhost:8000/mcp`, `http://10.0.0.5/mcp` | Rejected, and so is a host name that points to a private address. |
+| `https://user:password@mcp.example.com/mcp` | Rejected. Use an `Authorization` header instead. |
+
+If your server speaks only HTTP, put a reverse proxy with a public certificate in front of it, such as [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy).
+
 ## Required permissions
 
-Your server decides what the connection can do. CloudThinker only holds the header values you give it.
+The service you connect decides what agents can do. CloudThinker holds only the token, sign-in, or key you give it.
 
 <Tip>
-Issue a token used only by CloudThinker, so you can revoke it without affecting anything else. Scope it to the least access the exposed tools need, start with read tools only, and have the server validate the token on every request.
+Create a credential used only by CloudThinker, with read access first. You can then revoke it without breaking anything else.
 </Tip>
 
 ## Agent capabilities
 
-After you connect, CloudThinker loads the server's tool list. Each tool is available to agents as `prefix__tool_name`, where the prefix is the one you set on the connection. A server with prefix `weather` that exposes `get_forecast` gives agents a tool called `weather__get_forecast`.
+These connections have no **Allow writes** switch. Control depends on the type:
 
-Agents can only call tools your server serves. MCP connections have no **Allow writes** switch, so choose **Manual** and a person then approves every write tool call. Taking a tool off the server is the other control that always holds, and it is the only way to stop a read: reads always run without asking.
+| Type | Reads | Changes |
+|---|---|---|
+| MCP | Run without asking | Go through [Approvals](/guide/approvals/overview) |
+| OpenAPI | `GET`, `HEAD`, and `OPTIONS` endpoints run without asking | Every other endpoint goes through Approvals |
+| Custom API | Agents call the API from a script, so there's no list of read and write tools | The key's own permissions are the limit. Use a read-only key unless you want changes |
 
-A **Deny** [Rule](/guide/approvals/rules) can refuse one write tool outright while the rest keep asking.
+A **Deny** [Rule](/guide/approvals/rules) can refuse one write tool while the rest keep asking.
 
-### How reads and writes are decided
+### How MCP tools are sorted
 
-CloudThinker sorts each tool into a read or a write when it loads the tool list:
+CloudThinker sorts each tool when it loads the list. The first match wins:
 
 | Check, in order | Result |
 |---|---|
 | The tool declares `readOnlyHint: true` | Read |
 | The tool declares `destructiveHint: true` | Write |
-| The tool name contains a read word: `get`, `list`, `search`, `query`, `read`, `describe`, `show`, `find`, `fetch`, `check`, `count`, `view`, `lookup`, `browse`, `inspect`, `export`, `download` | Read |
+| The name contains a read word: `get`, `list`, `search`, `query`, `read`, `describe`, `show`, `find`, `fetch`, `check`, `count`, `view`, `lookup`, `browse`, `inspect`, `export`, `download` | Read |
 | Anything else | Write |
 
-Name words are split on `_` and `-`, so `list_tickets` and `get-status` are reads, while `listTickets` (one word) and `close_ticket` are writes. Reads run without asking. Writes go through your [Rules](/guide/approvals/rules) and [Approval mode](/guide/approvals/approval-mode).
+Words are split on `_` and `-`. So `list_tickets` is a read, while `listTickets` and `close_ticket` are writes.
 
 <Warning>
-Any read word anywhere in the name makes the tool a read, unless it declares `destructiveHint: true`. `get_and_delete_user` and `check_and_fix` count as reads and run without approval. Set `destructiveHint: true` on every tool that changes data.
+One read word makes a tool a read. `get_and_delete_user` runs without approval unless the server sets `destructiveHint: true`. Set that hint on every tool that changes data.
 </Warning>
-
-CloudThinker reloads the tool list, and sorts every tool again, when you click **Edit** and save a change to the URL, headers, or transport. Changing only the name or description doesn't reload it.
 
 ### Verify the connection
 
-Start a chat and type `#` to pick the connection, then ask:
+Type `#` in a chat to pick the connection, then ask:
 
 ```text
-#Internal metrics List the tools this connection exposes, then call the simplest read-only one and show me the result.
+#Internal metrics List what this connection can do, then run the simplest read-only call and show me the result
 ```
 
-**Success state:** CloudThinker lists the tools by their `prefix__tool_name` names and returns output from one read tool, with no approval request.
+Expect real data from your service. An approval request here means the tool was sorted as a write.
 
 ### Example prompts
 
-Replace `#Internal metrics` with your connection's name.
-
 ```text
 #Internal metrics What is the current status of the checkout service?
-#Internal metrics Compare today's error counts with the last 7 days and flag anything unusual.
-#Internal metrics Which tools here can change data? Describe what each one does before calling any of them.
+#Internal metrics Compare today's error counts with the last 7 days
+#Internal metrics Which tools here can change data? Describe each one, but don't call any
 ```
 
 ## Troubleshooting
 
 <AccordionGroup>
-  <Accordion title="This connection did not respond in time. Try connecting again.">
-    The server didn't answer within **Timeout (seconds)**. Check that the server is running and that its firewall allows CloudThinker's egress IPs, then raise the timeout and try again.
+  <Accordion title="Pop-up blocked. Allow pop-ups for this site and try again.">
+    Allow pop-ups for CloudThinker in your browser, then click **Continue with OAuth** again.
   </Accordion>
-  <Accordion title="This server does not use HTTPS on this port.">
-    The URL starts with `https://`, but the server speaks plain HTTP on that port. Change the URL to `http://`, or [add HTTPS](#add-https-with-a-reverse-proxy).
-  </Accordion>
-  <Accordion title="This server's TLS certificate is not trusted: it is self-signed, expired, or issued for another name.">
-    Replace a self-signed certificate with one from a public certificate authority, such as Let's Encrypt. Renew an expired one. Make sure the host name in the **URL** matches the certificate.
-  </Accordion>
-  <Accordion title="This server refused the connection.">
-    Nothing is listening at that host and port. Fix the URL, or start the server.
-  </Accordion>
-  <Accordion title="URL points to a private or metadata IP address / URL resolves to a private or metadata IP address">
-    The URL contains a private address, or DNS maps the host name to one. The message "URL points to a blocked internal hostname" covers names such as `localhost`. Use a public host name or IP address.
-  </Accordion>
-  <Accordion title="Could not resolve hostname">
-    DNS has no record for the host name in your **URL**. Check the spelling. A name that only exists inside your network won't resolve.
+  <Accordion title="OAuth discovery failed for your server">
+    The server doesn't publish its OAuth details at a standard address. Check the URL first. If the server uses a plain token, use **Custom MCP** with a header instead.
   </Accordion>
   <Accordion title="The provider rejected these credentials. Update them, then connect again.">
-    Your server returned 401 or 403. Check the header key and value, confirm the token is still valid on your server, and check how the server expects it (for example `Bearer` versus a custom header).
+    The server didn't accept the token. Check the header name and value, and whether the server expects `Bearer` in front.
   </Accordion>
   <Accordion title="The provider endpoint was not found. Check the connection settings.">
-    The host answered but the path is wrong. Many servers serve MCP at `/mcp` or `/sse`. Check your server's docs for the exact path.
+    The host answers, but the path is wrong. Many servers use `/mcp` or `/sse`. Check your server's docs.
+  </Accordion>
+  <Accordion title="This connection did not respond in time. Try connecting again.">
+    Check that the server is running and that its firewall allows CloudThinker. For slow tools, raise **Timeout (seconds)**.
+  </Accordion>
+  <Accordion title="The server certificate could not be verified. Check the certificate.">
+    The certificate is self-signed, expired, or for another host name. Use one from a public certificate authority.
+  </Accordion>
+  <Accordion title="The server does not accept HTTPS. Use http:// if you trust this network.">
+    The address starts with `https://`, but the server speaks plain HTTP on that port. Add HTTPS with a reverse proxy.
+  </Accordion>
+  <Accordion title="Blocked API URL: use a public HTTPS address.">
+    The base address points to a private network. Use an address CloudThinker can reach from the internet, with `https://`.
   </Accordion>
   <Accordion title="Connected, but tools are missing">
-    Check that the server returns its tools in the tool list response and look at the server's own logs. Tools the server doesn't list can't be called.
-  </Accordion>
-  <Accordion title="SSE connection drops">
-    Raise **SSE Read Timeout (seconds)**, check that no proxy between CloudThinker and the server buffers or cuts long-lived connections, and have the server send keepalive events.
+    For MCP, check that the server returns every tool in its tool list. For OpenAPI, check whether the spec has more than 100 endpoints.
   </Accordion>
 </AccordionGroup>
 
@@ -196,17 +259,16 @@ Replace `#Internal metrics` with your connection's name.
 
 <ConnectionSecurity />
 
-- **Use HTTPS.** Over `http://`, headers, including your token, and tool results travel as plain text.
-- **Mark tool hints.** Set `readOnlyHint` and `destructiveHint` so CloudThinker treats each tool the way you intend.
-- **Rotate header credentials.** Replace the token on your server, then edit the connection and update the header value.
+- **Use HTTPS**: over `http://`, tokens and results travel as plain text.
+- **Set tool hints**: `readOnlyHint` and `destructiveHint` make CloudThinker treat each tool the way you intend.
 
 ## Related
 
 <CardGroup cols={2}>
-  <Card title="Set approval Rules" icon="shield-check" href="/guide/approvals/rules">
-    Decide which of your server's write tools run, ask first, or are refused.
+  <Card title="Approval Rules" icon="shield-check" href="/guide/approvals/rules">
+    Decide which write tools run, ask first, or are refused.
   </Card>
-  <Card title="Connections overview" icon="plug" href="/guide/connections/overview">
-    See every built-in connection before building your own server.
+  <Card title="Connections" icon="plug" href="/guide/connections/overview">
+    See every service in the catalog before you build your own.
   </Card>
 </CardGroup>

@@ -1,0 +1,131 @@
+---
+title: Teleport
+description: "Connect Teleport so agents can review users, roles, access requests, and locks, then lock a user or review a request."
+icon: "/images/icons/teleport.svg"
+---
+
+import ConnectionSecurity from '/snippets/connection-security.mdx';
+
+Connect Teleport so CloudThinker agents can review who has which role, list pending access requests, and find active locks. The connection uses a **signed identity file**, encoded as Base64.
+
+## Prerequisites
+
+- A Teleport cluster and the `tctl` command.
+- A Teleport admin who can create roles and sign identities.
+- An HTTPS path from CloudThinker to the Teleport proxy. On CloudThinker Cloud, allow CloudThinker's egress IPs (see [Reaching private services](/guide/connections/overview#reaching-private-services)). On a [self-hosted deployment](/guide/deployment/overview), allow your CloudThinker deployment.
+- Permission to edit connections in your workspace (workspace Admin).
+
+## Setup
+
+<Steps>
+  <Step title="Create a user and role">
+    Create a Teleport user for CloudThinker with a role that can `list` and `read` the `user`, `role`, `access_request`, and `lock` resources.
+  </Step>
+  <Step title="Sign an identity file">
+    ```bash
+    tctl auth sign --user=cloudthinker --out=identity --ttl=720h
+    ```
+
+    The default life is 12 hours, so set `--ttl`. The connection stops working when the identity expires.
+  </Step>
+  <Step title="Encode it as Base64">
+    ```bash
+    base64 < identity | tr -d '\n'
+    ```
+
+    Copy the output. Then delete the `identity` file.
+  </Step>
+  <Step title="Add the connection in CloudThinker">
+    Open **Settings → Workspace → Connections**, click **Browse connections**, and select **Teleport**. Fill in the fields from [Connection details](#connection-details) and click **Connect**.
+
+    **Success state:** Teleport shows **Connected**. The test lists roles.
+  </Step>
+</Steps>
+
+## Connection details
+
+| Field | Required | Description | Example |
+|-------|----------|-------------|---------|
+| **Teleport address** | Yes | The address you open Teleport at, with no path. Port 443 is the default | `https://teleport.example.com` |
+| **Teleport identity** | Yes | The identity file as Base64, up to 64 KiB | `<base64-identity>` |
+
+The address must use `https://` with a certificate from a public certificate authority.
+
+## Required permissions
+
+| To let agents | Give the credential |
+|---|---|
+| Read users, roles, requests, and locks | `list` and `read` on `user`, `role`, `access_request`, and `lock` |
+| Change a role description or a user's roles | `update` on `role` or `user` |
+| Review an access request | A role that may review those requests |
+| Lock or unlock a user | `create` and `delete` on `lock` |
+
+<Tip>
+Start with `list` and `read` only. The role is the ceiling for everything agents do in Teleport.
+</Tip>
+
+## Agent capabilities
+
+| Capability | What agents can do | Approval |
+|------------|--------------------|----------|
+| **Users and roles** | List users, their roles, and what a role allows | No |
+| **Access requests** | Review pending and past requests | No |
+| **Locks** | List active locks | No |
+| **Grant or revoke a role** | Change the roles of one user | Yes |
+| **Role description** | Update the description of one role | Yes |
+| **Review a request** | Approve or deny one access request | Yes |
+| **Lock or unlock** | Lock one user for a set time, or remove a lock | Yes |
+
+**Allow writes** starts on, and every change goes through [Approvals](/guide/approvals/overview). Turn it off on the connection's page to refuse every change.
+
+### Verify the connection
+
+```text
+List my Teleport roles and the users who have the editor role
+```
+
+Expect the roles you see with `tctl get roles`.
+
+### Example prompts
+
+```text
+Which Teleport users have admin roles?
+Are any access requests waiting for review?
+Lock the user jsmith for 60 minutes
+```
+
+## Troubleshooting
+
+<Accordion title="The server rejected your credentials. Update them and test again.">
+The identity expired or isn't valid Base64. Sign a new one and encode it again.
+</Accordion>
+
+<Accordion title="Give the saved credentials permission to list Teleport roles, then test again.">
+The identity works, but its role can't list roles. Add `list` and `read` on `role`.
+</Accordion>
+
+<Accordion title="Could not verify the server certificate. Check the certificate and try again.">
+This connection accepts only certificates from a public certificate authority. Also check that the host name in the address matches the certificate. Verification can't be turned off.
+</Accordion>
+
+<Accordion title="Could not reach the server. Check its address and network access.">
+Check the host and port, then check that your firewall lets CloudThinker in. A name that resolves only inside your network doesn't work from CloudThinker Cloud.
+</Accordion>
+
+## Security
+
+<ConnectionSecurity />
+
+- **The identity file is a full sign-in**: delete local copies after you paste it.
+- **Use Rules for access changes**: always ask before a role grant or an approved request.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="HashiCorp Vault" icon="key" href="/guide/connections/vault">
+    Connect the secrets store next to your access tools.
+  </Card>
+  <Card title="Rules" icon="list-check" href="/guide/approvals/rules">
+    Allow, ask about, or refuse specific changes.
+  </Card>
+</CardGroup>

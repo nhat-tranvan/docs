@@ -88,8 +88,8 @@ BANNED = {
     r"Scale\+": "plan name is 'Scale Plus' (STYLE fact 6)",
     r"#chart\b": "#chart does not exist in the product (STYLE fact 3)",
     r"#kb\b": "#kb does not exist in the product (STYLE fact 3)",
-    r"\bCostOps\b": "retired module name; use Optimize",
-    r"\bSecOps\b": "retired module name; use Cyber",
+    r"\bCostOps\b(?! reports\*\*)": "retired module name; use Optimize",
+    r"(?<!Google )(?<!Google-)\bSecOps\b(?! region)": "retired module name; use Cyber",
     r"Deep Response Engine|\bDRE\b": "retired module name; use Resolve",
     r"\bOlivier\b": "misspelling of the retired persona",
     r"[Ss]cheduled tasks?\b": "retired name; the surface is an Automation",
@@ -270,17 +270,17 @@ for p in PAGES:
             notes.append(f"hidden-link: {p} links to hidden page {slug}")
 
 # ----------------------------------------------------------------- Beta
-# One label word. Cyber is the only product the app badges pre-GA
-# (navigation-config.schema.ts: "Marks a pre-GA product"; appsec carries beta: true),
-# so every Cyber page declares it. Feature flags alone do NOT mean Beta: most are
-# deployment kill-switches that default ON, including the Resolve module itself.
+# One label word, taken from the app: a page declares tag: "Beta" only when the
+# product shows a Beta badge for it. Cyber left beta (APT-5400): the app no longer
+# badges it, so a Cyber page must not declare the tag. Feature flags alone do NOT
+# mean Beta: most are deployment kill-switches that default ON.
 for p in PAGES:
     if p.startswith("guide/security/") and any(
         k in p for k in ("cyber", "pentest", "captcha", "code-audit")
     ):
         head = read(p)[:500]
-        if 'tag: "Beta"' not in head:
-            fail("beta", f"{p} is a Cyber page and must declare tag: \"Beta\" (the app badges Cyber pre-GA)")
+        if 'tag: "Beta"' in head:
+            fail("beta", f"{p} is a Cyber page and must not declare tag: \"Beta\" (Cyber is generally available)")
 
 # ------------------------------------------------------------ STYLE shape
 # Every one of these was reported by hand across six review passes. Gate them so

@@ -35,20 +35,42 @@ icon: message-code
   <Step title="Pipe or save the answer">
     stdout holds only the answer, so redirect it like any other command:
 
-    ```bash
-    cloudthinker chat -p "Summarize yesterday's incidents" > summary.md
-    cloudthinker chat -p "List unattached EBS volumes, one ID per line" | grep vol-
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        cloudthinker chat -p "Summarize yesterday's incidents" > summary.md
+        cloudthinker chat -p "List unattached EBS volumes, one ID per line" | grep vol-
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        cloudthinker chat -p "Summarize yesterday's incidents" > summary.md
+        cloudthinker chat -p "List unattached EBS volumes, one ID per line" | Select-String vol-
+        ```
+      </Tab>
+    </Tabs>
   </Step>
   <Step title="Follow up in the same conversation">
     Pass the `continue_with` ID, or the run ID, to `--continue`. In a script, capture it with `--json` and `jq`:
 
-    ```bash
-    conv=$(cloudthinker chat -p "Draft a rollout plan for the api service" --json < /dev/null | jq -r .conversation_id)
-    cloudthinker chat -p "Remove the risky step" --continue "$conv"
-    ```
+    <Tabs>
+      <Tab title="macOS / Linux">
+        ```bash
+        conv=$(cloudthinker chat -p "Draft a rollout plan for the api service" --json < /dev/null | jq -r .conversation_id)
+        cloudthinker chat -p "Remove the risky step" --continue "$conv"
+        ```
+      </Tab>
+      <Tab title="Windows (PowerShell)">
+        ```powershell
+        $conv = $null | cloudthinker chat -p "Draft a rollout plan for the api service" --json | jq -r .conversation_id
+        cloudthinker chat -p "Remove the risky step" --continue "$conv"
+        ```
+      </Tab>
+    </Tabs>
 
-    Open the `web_url` to see the same conversation in the browser. Only one turn runs in a conversation at a time, so wait for the previous run to finish first.
+    Open the `web_url` to see the same conversation in the browser. 
+
+    If a reply is still running there, your message joins it. To stop with exit code 1 instead, add `--when-busy fail`.
   </Step>
 </Steps>
 
@@ -56,10 +78,20 @@ icon: message-code
 
 Piped stdin joins your prompt, so you can hand CloudThinker logs, diffs, or files:
 
-```bash
-kubectl logs deploy/api --tail 200 | cloudthinker chat -p "Why does this crash?"
-cloudthinker chat -p - < prompt.md
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    kubectl logs deploy/api --tail 200 | cloudthinker chat -p "Why does this crash?"
+    cloudthinker chat -p - < prompt.md
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    kubectl logs deploy/api --tail 200 | cloudthinker chat -p "Why does this crash?"
+    Get-Content -Raw prompt.md | cloudthinker chat -p -
+    ```
+  </Tab>
+</Tabs>
 
 | Input | What CloudThinker receives |
 |---|---|
@@ -67,7 +99,13 @@ cloudthinker chat -p - < prompt.md
 | `-p "text"` with piped stdin | Your text, then the piped data in `<stdin>` tags |
 | `-p -` | The whole prompt read from stdin |
 
-The prompt and piped data together can be up to 50,000 characters. If stdin is open but sends nothing, the CLI waits 3 seconds and sends the prompt alone. In scripts with nothing to pipe, add `< /dev/null` to skip the wait.
+To attach text files, add `-f <path>`, and repeat it for more:
+
+```bash
+cloudthinker chat -p "Explain this crash" -f error.log -f config.yaml
+```
+
+The prompt and piped data together can be up to 50,000 characters. If stdin is open but sends nothing, the CLI waits 3 seconds and sends the prompt alone. In scripts with nothing to pipe, add `< /dev/null` to skip the wait. In PowerShell, use `$null | cloudthinker chat -p "..."`.
 
 To have a [custom agent](/guide/agents/customize) answer, pass its UUID or alias: `--agent <uuid-or-alias>`.
 
@@ -75,9 +113,18 @@ To have a [custom agent](/guide/agents/customize) answer, pass its UUID or alias
 
 A long investigation doesn't need to hold your terminal. `--no-wait` returns as soon as the run is queued:
 
-```bash
-run=$(cloudthinker chat -p "Which S3 buckets have no lifecycle policy?" --no-wait --json < /dev/null | jq -r .run_id)
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    run=$(cloudthinker chat -p "Which S3 buckets have no lifecycle policy?" --no-wait --json < /dev/null | jq -r .run_id)
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $run = $null | cloudthinker chat -p "Which S3 buckets have no lifecycle policy?" --no-wait --json | jq -r .run_id
+    ```
+  </Tab>
+</Tabs>
 
 The command prints one JSON object:
 
@@ -104,7 +151,21 @@ Plain `chat ls` prints one tab-separated row per run:
 RUN ID  CONVERSATION ID  STATUS  PROMPT  CREATED AT  WEB URL
 ```
 
-Stopping the wait never cancels the run, and the CLI has no command that cancels one. `--timeout` (default 2400 seconds) and Ctrl-C only stop the CLI from waiting; the CLI prints the `chat status` command that picks the run back up. Follow the same run ID rather than sending the prompt again, so the work doesn't run twice.
+Stopping the wait never cancels the run. `--timeout` (default 2400 seconds) and Ctrl-C only stop the CLI from waiting; the CLI prints the `chat status` command that picks the run back up. Follow the same run ID rather than sending the prompt again, so the work doesn't run twice.
+
+To cancel a run, use the public API command:
+
+```bash
+cloudthinker api chat.runs.cancel "$run"
+```
+
+## Watch progress live
+
+Add `--stream` to print tool progress and the answer as they arrive. With `--json`, it prints one JSON object per line. The exit code is still the run's own result.
+
+```bash
+cloudthinker chat -p "Check production health" --stream
+```
 
 ## Read JSON output
 
@@ -128,14 +189,36 @@ With `--no-wait --json`, only `run_id`, `conversation_id`, `status`, and `web_ur
 | `running` | `running` | CloudThinker is working |
 | `succeeded` | `succeeded` | Finished; `answer` is set |
 | `failed` | `failed` | Finished without an answer |
-| `required_approval` | `approval required` | Paused until someone approves an action in the browser |
+| `required_approval` | `approval required` | Paused until someone approves or declines an action |
 | `cancelled` | `cancelled` | Stopped before it finished |
 
-A run that needs an approval stays `required_approval` until someone decides in the browser; the CLI prints `Approval required. Approve in your browser: <link>` and exits 5. Branch on the exit code rather than the answer, because `answer` is `null` for anything but `succeeded`:
+A run that needs an approval stays `required_approval` until someone decides. See [Answer an approval](#answer-an-approval). Branch on the exit code rather than the answer, because `answer` is `null` for anything but `succeeded`:
 
-```bash
-out=$(cloudthinker chat -p "Check the error budget for checkout" --json < /dev/null) && echo "$out" | jq -r .answer
-```
+<Tabs>
+  <Tab title="macOS / Linux">
+    ```bash
+    out=$(cloudthinker chat -p "Check the error budget for checkout" --json < /dev/null) && echo "$out" | jq -r .answer
+    ```
+  </Tab>
+  <Tab title="Windows (PowerShell)">
+    ```powershell
+    $out = $null | cloudthinker chat -p "Check the error budget for checkout" --json
+    if ($LASTEXITCODE -eq 0) { $out | jq -r .answer }
+    ```
+  </Tab>
+</Tabs>
+
+## Answer an approval
+
+On a terminal, the CLI shows the action and asks you. Type `y` to approve, `n` to decline, or `n` and a message that tells CloudThinker what to do instead. Press Enter to decide in the browser.
+
+In a pipe or with `--json`, the CLI can't ask. It exits with code 5, and the run waits. Then decide in one of these ways:
+
+- Open the `web_url` and decide in the conversation.
+- Decline from the terminal: `cloudthinker chat decline <run_id> --reason "Use staging instead"`.
+- Ask another approver to find the request with `cloudthinker approvals list`, then run `cloudthinker approvals approve <request-id>`. In a script, they add `--yes`.
+
+Only an [approver](/guide/approvals/approvers) can approve. `approvals approve` refuses a request you started yourself.
 
 ## Exit codes
 
@@ -144,18 +227,20 @@ Branch on the exit code instead of parsing text.
 | Code | Meaning | What to do |
 |---|---|---|
 | 0 | The run finished and the answer printed | Use the answer |
-| 1 | The run failed or was cancelled, the run ID is unknown, or the server refused the request, for example while another run is busy in the conversation or you hit a rate limit | Read the error on stderr |
+| 1 | The run failed or was cancelled, the run ID is unknown, or the server refused the request, for example a rate limit, or a busy conversation with `--when-busy fail` | Read the error on stderr |
 | 2 | Bad usage, or the server rejected the request as invalid (HTTP 422) | Fix the command; don't resend it unchanged |
-| 3 | Not logged in, the credential expired, or access was refused | Run `cloudthinker login`, or replace `CLOUDTHINKER_TOKEN` |
+| 3 | Not logged in, the credential expired, or you have no access to the workspace | Run `cloudthinker login`, or replace `CLOUDTHINKER_TOKEN` |
 | 4 | The CLI stopped waiting; the run continues | Run `chat status <run_id> --wait` |
-| 5 | The run paused for an approval in the browser | Open `web_url` and decide, or ask an [approver](/guide/approvals/approvers) |
+| 5 | The run paused for an approval | See [Answer an approval](#answer-an-approval) |
+| 7 | The server refused the action, such as a missing permission | Ask a workspace Admin |
+| 8 | `--continue` added your message to a reply that has no run to follow | Read the answer in the browser |
 | 130 | You pressed Ctrl-C; the run continues | Run `chat status <run_id> --wait` |
 
 `chat ls` and `chat status` without `--wait` exit 0 after a successful read, even if the run is still going. `chat status --wait` returns the run's own code.
 
 ## Use it in CI
 
-Give the job a service account token in `CLOUDTHINKER_TOKEN` (see [Use CloudThinker in CI/CD](/guide/api/ci-cd)), or log in once on a runner you control with `cloudthinker login --device-auth`. Then save the run ID and let the exit code decide:
+Give the job a service account token in `CLOUDTHINKER_TOKEN` (see [Use CloudThinker in CI/CD](/guide/api/ci-cd)), or log in once on a runner you control with `cloudthinker login --device-auth`. Then save the run ID and let the exit code decide. This script is for a Linux or macOS runner:
 
 ```bash
 # Once, on the runner: install the CLI, then set CLOUDTHINKER_TOKEN or log in.
@@ -176,7 +261,7 @@ cloudthinker chat status "$run" --wait --timeout 900 > report.md || code=$?
 case $code in
   0) echo "report ready" ;;
   4) echo "still running, collect it in the next job with: cloudthinker chat status $run --wait" ;;
-  5) echo "waiting for an approval in the browser"; exit 5 ;;
+  5) echo "waiting for an approval"; exit 5 ;;
   *) exit 1 ;;
 esac
 ```
@@ -202,16 +287,16 @@ Under Auto, a write that your rules or the AI check allow runs at once, with no 
 
 <AccordionGroup>
   <Accordion title="The command hangs for a few seconds before starting">
-    Stdin is open with no data, so the CLI waits 3 seconds for input. Add `< /dev/null` when nothing is piped.
+    Stdin is open with no data, so the CLI waits 3 seconds for input. Add `< /dev/null` when nothing is piped (PowerShell: start with `$null |`).
   </Accordion>
   <Accordion title="The prompt is rejected as too long">
     The prompt plus piped input is over 50,000 characters. Trim the input, for example with `--tail` on logs.
   </Accordion>
-  <Accordion title="--continue fails because a stream is already active">
-    Another run is still working in that conversation. Wait for it with `chat status <run_id> --wait`, then continue.
+  <Accordion title="conversation_busy">
+    You used `--when-busy fail` and a reply is still running in that conversation. Wait for it with `chat status <run_id> --wait`, or leave the flag out to add your message to the running reply.
   </Accordion>
   <Accordion title="The run exits with code 5">
-    CloudThinker wants to make a change your workspace requires a person to approve. Open the `web_url`, decide, then check the same run with `chat status <run_id> --wait`. Don't submit a new run to get around the approval.
+    CloudThinker wants to make a change your workspace requires a person to approve. Decide with one of the ways in [Answer an approval](#answer-an-approval), then check the same run with `chat status <run_id> --wait`. Don't submit a new run to get around the approval.
   </Accordion>
 </AccordionGroup>
 
@@ -222,6 +307,6 @@ Under Auto, a write that your rules or the AI check allow runs at once, with no 
     Give a job a service account token, or log in a runner.
   </Card>
   <Card title="CLI reference" icon="book" href="/guide/cli/reference">
-    Every command, flag, variable, and exit code.
+    Commands, main flags, and exit codes.
   </Card>
 </CardGroup>

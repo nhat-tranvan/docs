@@ -1,0 +1,139 @@
+---
+title: Consul
+description: "Connect HashiCorp Consul so agents can check service health, review intentions, and put an instance in maintenance."
+icon: "/images/icons/consul.svg"
+---
+
+import ConnectionSecurity from '/snippets/connection-security.mdx';
+
+Connect HashiCorp Consul so CloudThinker agents can find failing health checks and review which services may talk to each other. The connection uses a Consul **ACL token**.
+
+## Prerequisites
+
+- A Consul agent or server with its HTTP API reachable.
+- A token that can create ACL policies and tokens.
+- An HTTPS path from CloudThinker to the Consul HTTP API. On CloudThinker Cloud, allow CloudThinker's egress IPs (see [Reaching private services](/guide/connections/overview#reaching-private-services)). On a [self-hosted deployment](/guide/deployment/overview), allow your CloudThinker deployment.
+- Permission to edit connections in your workspace (workspace Admin).
+
+## Setup
+
+<Steps>
+  <Step title="Create a policy">
+    Save this read-only policy as `cloudthinker.hcl`:
+
+    ```hcl
+    node_prefix "" {
+      policy = "read"
+    }
+    service_prefix "" {
+      policy     = "read"
+      intentions = "read"
+    }
+    ```
+
+    Then create it:
+
+    ```bash
+    consul acl policy create -name cloudthinker -rules @cloudthinker.hcl
+    ```
+  </Step>
+  <Step title="Create a token">
+    ```bash
+    consul acl token create -description "CloudThinker" -policy-name cloudthinker
+    ```
+
+    Copy the **SecretID** from the output. That's the access token.
+  </Step>
+  <Step title="Add the connection in CloudThinker">
+    Open **Settings → Workspace → Connections**, click **Browse connections**, and select **Consul**. Fill in the fields from [Connection details](#connection-details) and click **Connect**.
+
+    **Success state:** Consul shows **Connected**. The test reads health checks with your token.
+  </Step>
+</Steps>
+
+## Connection details
+
+| Field | Required | Description | Example |
+|-------|----------|-------------|---------|
+| **Consul address** | Yes | The address you open Consul at | `https://consul.example.com:8501` |
+| **Access token** | Yes | The **SecretID** of the token | `<your-access-token>` |
+| **CA certificate (optional)** | No | PEM certificate of your private certificate authority. Leave it empty for a public certificate | `-----BEGIN CERTIFICATE-----` |
+
+The form starts with `https://`. Choose `http://` only for a server on a network you trust, because the credential then travels unencrypted.
+
+## Required permissions
+
+| To let agents | Give the credential |
+|---|---|
+| Read health checks | `node:read` and `service:read` |
+| Read intentions | `intentions = "read"` on the services |
+| Create or remove intentions | `intentions = "write"` on the destination service |
+| Turn maintenance on or off | `service:write` on the service |
+
+<Tip>
+Limit `service_prefix` to the services agents should see, such as `service_prefix "payments-"`.
+</Tip>
+
+## Agent capabilities
+
+| Capability | What agents can do | Approval |
+|------------|--------------------|----------|
+| **Service health** | List health checks by state and find failing instances | No |
+| **Maintenance state** | Check whether an instance is in maintenance | No |
+| **Intentions** | Review which services are allowed or denied to connect | No |
+| **Change intentions** | Create or delete one allow or deny intention | Yes |
+| **Maintenance mode** | Take one instance of a service out of rotation, or put it back | Yes |
+
+**Allow writes** starts on, and every change goes through [Approvals](/guide/approvals/overview). Turn it off on the connection's page to refuse every change. Maintenance works only for instances registered on the Consul agent you connected.
+
+### Verify the connection
+
+```text
+List Consul services with failing or warning health checks
+```
+
+Expect the same failing checks as the Consul UI. If everything is passing, agents say so.
+
+### Example prompts
+
+```text
+Which Consul services are unhealthy, and on which nodes?
+Which services can call the payments service?
+Put the web instance on this agent into maintenance
+```
+
+## Troubleshooting
+
+<Accordion title="Give the credentials read access, then test again.">
+The token is wrong, or its policy lacks a rule. Consul also hides what a token can't see, so missing services can mean a missing rule.
+</Accordion>
+
+<Accordion title="The server returned an unexpected response. Check the API address and any proxy in front of it.">
+The address points to a proxy or sign-in page instead of the Consul HTTP API.
+</Accordion>
+
+<Accordion title="Could not verify the server certificate. Check the certificate and try again.">
+Paste the PEM certificate of your private certificate authority into **CA certificate**. Also check that the host name in the address matches the certificate. Verification can't be turned off.
+</Accordion>
+
+<Accordion title="Could not reach the server. Check its address and network access.">
+Check the host and port, then check that your firewall lets CloudThinker in. A name that resolves only inside your network doesn't work from CloudThinker Cloud.
+</Accordion>
+
+## Security
+
+<ConnectionSecurity />
+
+- **Don't use a management token**: it has full control of the cluster.
+- **Intentions change traffic**: a deny intention can cut a live service, so keep `intentions` on `read` unless you need changes.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="HashiCorp Vault" icon="key" href="/guide/connections/vault">
+    Connect the secrets store next to your access tools.
+  </Card>
+  <Card title="Approvals" icon="shield-check" href="/guide/approvals/overview">
+    Choose which changes wait for a person.
+  </Card>
+</CardGroup>
