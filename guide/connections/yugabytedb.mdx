@@ -1,0 +1,134 @@
+---
+title: YugabyteDB
+description: "Connect YugabyteDB YSQL so agents can review tables, indexes, locks, and slow queries, and update one approved row."
+icon: "/images/icons/yugabytedb.svg"
+---
+
+import ApprovalDefault from '/snippets/approval-default.mdx';
+import ConnectionSecurity from '/snippets/connection-security.mdx';
+
+Connect a YugabyteDB database through **YSQL**, its PostgreSQL-compatible API, so CloudThinker agents can review tables, indexes, and slow queries. The connection uses a **YSQL URI** for a read-only role. YCQL and YugabyteDB Anywhere aren't covered.
+
+## Prerequisites
+
+- An admin role that can create roles and grant privileges.
+- A network path from CloudThinker to the YSQL port. On CloudThinker Cloud, allow CloudThinker's egress IPs (see [Reaching private services](/guide/connections/overview#reaching-private-services)). On a [self-hosted deployment](/guide/deployment/overview), allow your CloudThinker deployment.
+- Permission to edit connections in your workspace (workspace Admin).
+
+## Setup
+
+<Steps>
+  <Step title="Create a read-only role">
+    Connect to your database and run:
+
+    ```sql
+    CREATE ROLE cloudthinker_readonly LOGIN PASSWORD '<secure-password>';
+    GRANT CONNECT ON DATABASE shop TO cloudthinker_readonly;
+    GRANT USAGE ON SCHEMA public TO cloudthinker_readonly;
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO cloudthinker_readonly;
+    GRANT pg_monitor TO cloudthinker_readonly;
+    ```
+
+    Replace `shop` and `public` with your database and schema.
+  </Step>
+  <Step title="Create a write role (optional)">
+    Only if agents may correct a value:
+
+    ```sql
+    CREATE ROLE cloudthinker_write LOGIN PASSWORD '<another-password>';
+    GRANT CONNECT ON DATABASE shop TO cloudthinker_write;
+    GRANT USAGE ON SCHEMA public TO cloudthinker_write;
+    GRANT SELECT, UPDATE ON public.settings TO cloudthinker_write;
+    ```
+  </Step>
+  <Step title="Add the connection in CloudThinker">
+    Open **Settings → Workspace → Connections**, click **Browse connections**, and select **YugabyteDB**. Fill in the fields from [Connection details](#connection-details) and click **Connect**.
+
+    **Success state:** YugabyteDB shows **Connected**. The test reads the database with your role.
+  </Step>
+</Steps>
+
+## Connection details
+
+| Field | Required | Description | Example |
+|-------|----------|-------------|---------|
+| **Alias** | No | Short name for this database. Agents and Rules use it | `yugabyte-prod` |
+| **Description** | No | What this database is for. Agents read it to pick the right one | `Production orders database` |
+| **YugabyteDB YSQL URI** | Yes | User, password, host, port, and database, for a read-only login | `<user>:<password>@db.example.com:5433/shop` |
+| **Write connection string (optional)** | No | A second login that may update rows. Leave it empty to stay read-only | Same format, different user |
+
+If the password contains `@`, `:`, `/`, or `#`, URL-encode it. For example, `@` becomes `%40`. You can connect several databases. Each one gets its own **Alias**. If your cluster requires TLS, add `?sslmode=verify-full` at the end.
+
+## Required permissions
+
+| To let agents | Grant |
+|---|---|
+| Read tables and indexes | `CONNECT` on the database, `USAGE` on the schema, and `SELECT` on its tables |
+| See all sessions, locks, and slow queries | `pg_monitor` |
+| Update a row | `SELECT, UPDATE` on the table, for the separate write role |
+
+<Tip>
+`GRANT SELECT ON ALL TABLES` covers only tables that exist now. Run it again after you add tables.
+</Tip>
+
+## Agent capabilities
+
+| Capability | What agents can do | Approval |
+|------------|--------------------|----------|
+| **Tables** | List schemas, tables, and columns | No |
+| **Indexes** | Find missing and unused indexes | No |
+| **Slow queries** | Explain a slow query and its plan | No |
+| **Locks** | Find sessions that block others | No |
+| **Update one value** | Change one value in one row, after checking the current value. Needs **Write connection string** | Yes |
+
+<ApprovalDefault />
+
+A row update works on a table with a single-column primary key. Without a **Write connection string**, agents can't change anything.
+
+### Verify the connection
+
+```text
+List the tables in my YugabyteDB database with their indexes
+```
+
+Expect the tables the role can read.
+
+### Example prompts
+
+```text
+Which YSQL queries are the slowest, and why?
+Is any session blocking others on YugabyteDB?
+Which indexes on the orders table are never used?
+```
+
+## Troubleshooting
+
+<Accordion title="Connection refused or timed out">
+CloudThinker can't reach the host. Check the host, the port, and your firewall.
+</Accordion>
+
+<Accordion title="Password authentication failed">
+The role or password is wrong. Check the password is URL-encoded.
+</Accordion>
+
+<Accordion title="Permission denied for a table or schema">
+The role lacks a grant. Run the `GRANT` statements again for that schema.
+</Accordion>
+
+## Security
+
+<ConnectionSecurity />
+
+- **Two logins**: a separate write role keeps every read on a read-only account.
+- **Row data can reach the model**: grant only the schemas agents need.
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="PostgreSQL" icon="database" href="/guide/connections/postgresql">
+    Connect a PostgreSQL database the same way.
+  </Card>
+  <Card title="Approvals" icon="shield-check" href="/guide/approvals/overview">
+    Choose which changes wait for a person.
+  </Card>
+</CardGroup>

@@ -1,0 +1,213 @@
+---
+title: Run Commands on Connections
+description: "Run a read or an approved write on a workspace connection from your own code, without starting an agent run."
+icon: square-terminal
+---
+
+Your code can run a script on a workspace [connection](/guide/connections/overview), such as `aws` or `kubectl` commands, with no agent run. CloudThinker uses the connection's saved credentials, so your script never holds a cloud key.
+
+## Prerequisites
+
+- An [API token](/guide/api/tokens). Reads need the **Viewer** role or higher. Writes need **Admin**.
+- `WORKSPACE_ID` and `CLOUDTHINKER_TOKEN` set in your shell, as in the [quickstart](/guide/api/quickstart).
+- For writes that need approval, a second person who is an [approver](/guide/approvals/approvers) and a workspace **Admin**.
+
+A CI job can do the same with an [OIDC workload token](/guide/api/workload-access#allowed-actions) that allows `connections.read` or `connections.write`.
+
+## Run a read
+
+<Steps>
+  <Step title="Find a target">
+    ```bash
+    API="https://app.cloudthinker.io/api/public/v1/workspaces/$WORKSPACE_ID"
+    curl -sS "$API/connections/targets" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
+    ```
+
+    Each item is a connection you can use. Note its `prefix`, and check that `read_enabled` is `true`. For a write, check `write_enabled`. When `read_only` is `true`, `read_only_reason` says why.
+  </Step>
+  <Step title="Run the script">
+    ```bash
+    curl -sS -X POST "$API/connections/reads" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: $(uuidgen)" \
+      -d '{
+        "targets": ["aws"],
+        "script": "aws ec2 describe-instances --query \"Reservations[].Instances[].{Id:InstanceId,State:State.Name}\""
+      }'
+    ```
+  </Step>
+  <Step title="Read the result">
+    The call waits for the script and returns an execution. These are its main fields:
+
+    ```json
+    {
+      "id": "4f0b…",
+      "mode": "read",
+      "targets": ["aws"],
+      "status": "succeeded",
+      "return_code": 0,
+      "stdout": "[{\"Id\": \"i-0123…\", \"State\": \"running\"}]",
+      "stderr": "",
+      "truncated": false
+    }
+    ```
+
+    **Success state:** `status` is `succeeded` and `stdout` holds the output. A script that exits with another code gives `failed`; read `return_code` and `stderr`.
+  </Step>
+</Steps>
+
+| Body field | Value |
+| --- | --- |
+| `targets` | Required. 1 to 20 connection prefixes. |
+| `script` | Required. Up to 65,536 characters. |
+| `timeout` | Seconds, 1 to 600. Default 120. |
+| `run_in_background` | `true` returns at once, so you can poll. Default `false`. |
+| `reasoning` | Writes only, required. Why you need the change, up to 4,000 characters. Approvers see it. |
+
+Secrets in the output are masked. Only the account that started an execution can read it; anyone else gets `404`.
+
+## Poll or cancel a long script
+
+Send `"run_in_background": true`, then poll the execution:
+
+```bash
+curl -sS "$API/connections/executions/$EXECUTION_ID?since=0" \
+  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN"
+```
+
+Background output arrives in `output`, not `stdout`. Pass the last `next_cursor` as `since` to get only new output. Stop when `status` is no longer `running`.
+
+To stop the script, call `cancel`. It works only on a background execution that is still running:
+
+```bash
+curl -sS -X POST "$API/connections/executions/$EXECUTION_ID/cancel" \
+  -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+  -H "Idempotency-Key: $(uuidgen)"
+```
+
+## Run a write
+
+Your workspace's [Rules](/guide/approvals/rules) and [Approval mode](/guide/approvals/approval-mode) decide every write. An allowed write runs at once. A refused write returns `denied`. Any other write waits for a person.
+
+<Steps>
+  <Step title="Request the write">
+    ```bash
+    curl -sS -X POST "$API/connections/writes" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: $(uuidgen)" \
+      -d '{
+        "targets": ["aws"],
+        "script": "aws ec2 create-tags --resources <instance-id> --tags Key=Owner,Value=platform",
+        "reasoning": "Add the missing Owner tag for cost allocation."
+      }'
+    ```
+
+    When `status` is `awaiting_approval`, save `id` and `approval_request_id`. Nothing has run yet.
+  </Step>
+  <Step title="Have a second person approve it">
+    Another person answers with their own sign-in, never the requester or a service account. With the [CLI](/guide/cli/overview) logged in to the workspace, they run:
+
+    ```bash
+    cloudthinker api approvals.requests.decide <approval-request-id> --set decision=approve
+    ```
+
+    To refuse, they send `--set decision=deny --set reason="<why>"` instead.
+  </Step>
+  <Step title="Resume the write">
+    Approval alone doesn't run the script. The requester resumes it:
+
+    ```bash
+    curl -sS -X POST "$API/connections/writes/$EXECUTION_ID/resume" \
+      -H "Authorization: Bearer $CLOUDTHINKER_TOKEN" \
+      -H "Content-Type: application/json" \
+      -H "Idempotency-Key: $(uuidgen)" \
+      -d '{}'
+    ```
+
+    **Success state:** `status` is `succeeded`, or `running` for a background write that you then poll.
+  </Step>
+</Steps>
+
+The approval and the resume must both happen **within one hour** of the request. `expires_at` shows the exact time. After that, send a new request.
+
+A write resumes only once, with the script that was approved. Before it runs, CloudThinker checks your role, the connection's settings and the time limit again.
+
+## When the outcome is unknown
+
+`outcome_unknown` means the write may have started, but CloudThinker has no confirmed result.
+
+<Warning>
+Don't send the write again on `outcome_unknown`. Check the target system first, because the change may already be in place.
+</Warning>
+
+## Statuses
+
+| Status | Meaning |
+| --- | --- |
+| `running` | The script is running |
+| `succeeded` | It ended with exit code 0 |
+| `failed` | It ended with another exit code |
+| `cancelled` | You stopped it |
+| `awaiting_approval` | A write waits for a person |
+| `approved` | A person approved it. Resume it before `expires_at`. |
+| `denied` | A Rule or the Approval mode refused it |
+| `declined` | A person said no. `decline_reason` may say why. |
+| `expired` | The hour passed before the write ran |
+| `outcome_unknown` | The write may have run. Check the target system. |
+
+## Troubleshooting
+
+Errors use the [API error shape](/guide/api/errors#error-shape). Search for the `code`.
+
+<AccordionGroup>
+  <Accordion title="409 connection_target_unavailable">
+    **Cause:** a prefix in `targets` is wrong, or that connection can't run commands this way.
+
+    **Fix:** use a `prefix` from `GET /connections/targets`.
+  </Accordion>
+  <Accordion title="403 connection_tool_disabled">
+    **Cause:** reads or writes are turned off for that connection.
+
+    **Fix:** ask a workspace Admin to turn the tool on in the connection's settings.
+  </Accordion>
+  <Accordion title="409 connection_write_not_runnable">
+    **Cause:** you resumed a write that isn't approved, or that already ran.
+
+    **Fix:** read the execution's `status`. Resume only when it is `approved`.
+  </Accordion>
+  <Accordion title="409 connection_write_expired">
+    **Cause:** more than one hour passed since the request.
+
+    **Fix:** send a new write and get it approved again.
+  </Accordion>
+  <Accordion title="403 connection_permission_revoked">
+    **Cause:** your role changed after you sent the request.
+
+    **Fix:** ask a workspace Admin for the **Admin** role, then send a new write.
+  </Accordion>
+  <Accordion title="403 approval_person_required or self_approval">
+    **Cause:** a service account or an MCP client tried to approve, or the requester did.
+
+    **Fix:** have another approver answer with their own sign-in.
+  </Accordion>
+</AccordionGroup>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Approvals for API Runs" icon="shield-check" href="/guide/api/approvals">
+    See who can answer a request and how.
+  </Card>
+  <Card title="API Errors" icon="triangle-exclamation" href="/guide/api/errors">
+    Retry safely and read every error code.
+  </Card>
+  <Card title="OIDC Workload Access" icon="id-badge" href="/guide/api/workload-access">
+    Call this API from CI with no stored token.
+  </Card>
+  <Card title="API reference" icon="book" href="/api-reference/connections/targets-list">
+    See every field of the Connections calls.
+  </Card>
+</CardGroup>

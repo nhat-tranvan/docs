@@ -9,7 +9,32 @@ Run last, after the other nav scripts. Remove a page from STALE once retranslate
 import json
 import os
 
-STALE: set[str] = set()
+STALE: set[str] = {
+    "guide/admin-settings",
+    "guide/approvals/overview",
+    "guide/approvals/rules",
+    "guide/artifacts/overview",
+    "guide/automation/quickstart",
+    "guide/byok",
+    "guide/capabilities",
+    "guide/cli/reference",
+    "guide/connections/mcp",
+    "guide/connections/overview",
+    "guide/cost-optimization/analytics",
+    "guide/cost-optimization/overview",
+    "guide/cost-optimization/quickstart",
+    "guide/cost-optimization/recommendations",
+    "guide/cost-optimization/reports",
+    "guide/cost-optimization/settings",
+    "guide/cost-optimization/troubleshooting",
+    "guide/incident/connect-alert-sources",
+    "guide/incident/oncall",
+    "guide/incident/root-cause-analysis",
+    "guide/incident/triggers-and-outcomes",
+    "guide/incident/troubleshooting",
+    "guide/security/cyber-findings",
+    "guide/sharing",
+}
 
 os.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 d = json.load(open("docs.json"))

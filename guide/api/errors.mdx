@@ -13,15 +13,18 @@ Every Public API error has the same JSON shape, so one handler covers every call
   "error": {
     "code": "permission_missing",
     "category": "forbidden",
-    "message": "Your workspace role lacks the permission this operation needs.",
+    "message": "The token role or your workspace role lacks the permission this operation needs.",
     "action": "contact_admin",
     "action_target": null,
     "retryable": false,
+    "owner": "admin",
+    "recovery": "user_action",
+    "outcome": "not_started",
     "field_errors": null,
     "context": null
   },
   "request_id": "9f3c2a71b0d4",
-  "detail": "Your workspace role lacks the permission this operation needs."
+  "detail": "The token role or your workspace role lacks the permission this operation needs."
 }
 ```
 
@@ -33,6 +36,9 @@ Every Public API error has the same JSON shape, so one handler covers every call
 | `action` | What fixes it, such as `retry`, `fix_input`, `sign_in` or `contact_admin`. Can be `null`. |
 | `action_target` | Where to apply the fix, when there is one. Usually `null`. |
 | `retryable` | `true` when the same request can succeed later |
+| `owner` | Who can fix it: `user`, `admin`, `agent`, `platform` or `provider` |
+| `recovery` | How to recover: `none`, `retry_after`, `failover`, `retire_target`, `reconcile_first` or `user_action`. On `reconcile_first`, check the target system before you try again. |
+| `outcome` | What happened to the action: `not_started`, `pending`, `failed`, `partial`, `unknown`, `cancelled` or `skipped`. On `unknown`, it may have run. |
 | `field_errors` | For request validation errors, each field's `path`, `code` and `message`. Otherwise `null`. |
 | `context` | Extra facts for some codes. Otherwise `null`. |
 | `request_id` | Quote it when you contact support |
@@ -46,7 +52,8 @@ Every response carries the same ID in an `X-Request-ID` header. To tag a call wi
 | --- | --- | --- | --- |
 | `invalid_input` | 400, 422, 428 | No | Fix the request. `field_errors` names each bad field. |
 | `unauthenticated` | 401 | No | Use a valid, unexpired token |
-| `forbidden` | 403 | No | Use a token with the scope the call needs, or ask for a higher workspace role. See [How a call is checked](/guide/api/tokens#how-a-call-is-checked). |
+| `plan_limit` | 402 | No | Upgrade the plan |
+| `forbidden` | 403 | No | Use a token with a higher role, or ask for a higher workspace role. See [How a call is checked](/guide/api/tokens#how-a-call-is-checked). |
 | `policy_blocked` | 403 | No | A workspace policy refuses the action |
 | `not_found` | 404 | No | Check the ID and the workspace |
 | `conflict` | 409, 412 | When `retryable` is `true` | Read `code`; see the table below |
@@ -63,9 +70,14 @@ Every response carries the same ID in an `X-Request-ID` header. To tag a call wi
 | 400 | `invalid_cursor` | Start the listing again without `cursor` |
 | 400 | `hop_invalid` | Don't send the `X-CloudThinker-Execute-Id` or `X-CloudThinker-Call-Index` headers. CloudThinker reserves them. |
 | 401 | `token_invalid` | The token is missing, unknown, expired or revoked. Create a new one. |
-| 403 | `scope_missing` | The token doesn't have the scope the call needs. Create a token with that scope. |
-| 403 | `permission_missing` | Your current workspace role doesn't have the permission behind the scope. Ask a workspace Admin for a higher role. |
+| 403 | `permission_missing` | The token's role or your current workspace role doesn't allow the call. Use a token with a higher role, or ask a workspace Admin. |
+| 403 | `organization_access_missing` | The call reads an organization report, which a workspace token can't do. |
+| 403 | `approval_person_required` | Only a person can answer an approval request. Use your own sign-in. |
+| 403 | `self_approval` | You can't answer a request you started. Ask another approver. |
 | 404 | `workspace_not_found` | The token doesn't cover this workspace, or its service account is no longer active in it. Use the workspace ID from `GET /v1/token`. |
+| 409 | `conversation_busy` | A reply is already running in that conversation. Wait for it, then send again. |
+| 409 | `public_chat_run_not_active` | The run already ended, so it can't be cancelled. |
+| 409 | `approval_not_pending` | Someone already answered the request, or it expired. |
 | 409 | `idempotency_running` | A request with this `Idempotency-Key` is still running. Retry after it ends. |
 | 412 | `precondition_failed` | The resource changed since you read it. Get it again and retry with the new `ETag` header. |
 | 422 | `validation_error` | A field, query parameter or header is invalid. `field_errors` gives its `path` and `code`. |
@@ -75,6 +87,8 @@ Every response carries the same ID in an `X-Request-ID` header. To tag a call wi
 | 428 | `precondition_required` | Send `If-Match` with the `ETag` header from the last read |
 | 429 | `public_rate_limited` | The token's hourly quota is full. Wait the seconds in `Retry-After`. |
 | 429 | `rate_limited` | The workspace already has 20 agent runs pending or running. Wait for one to end; this response has no `Retry-After`. |
+
+For errors from commands on connections, see [Run Commands on Connections](/guide/api/connection-execution#troubleshooting).
 
 Getting or updating an incident returns an `ETag` header, and a `PATCH` sends that value in `If-Match`, so two scripts can't overwrite each other.
 
@@ -89,7 +103,7 @@ Each token has an hourly request quota. The window opens with the token's first 
 
 If a payment is overdue, the Free quota applies until billing is current.
 
-A call counts once its token, workspace, scope and role checks pass, even if it then fails. A `429` counts too; retrying before `Retry-After` only gets another `429`. A call refused with `401`, `404` `workspace_not_found`, `403` `scope_missing` or `403` `permission_missing` doesn't count, and neither does `GET /v1/token`.
+A call counts once its token, workspace and role checks pass, even if it then fails. `GET /v1/token` counts too. A `429` counts too; retrying before `Retry-After` only gets another `429`. A call refused with `401`, `404` `workspace_not_found` or `403` `permission_missing` doesn't count.
 
 | Caller | Quotas each call counts against |
 | --- | --- |
@@ -192,7 +206,7 @@ The CLI doesn't retry a `429` for you; it exits with code 1. A script that calls
 
 <CardGroup cols={2}>
   <Card title="API Tokens" icon="key" href="/guide/api/tokens#how-a-call-is-checked">
-    See which scope each call needs and fix a 403.
+    See which role each call needs and fix a 403.
   </Card>
   <Card title="Pricing" icon="credit-card" href="/guide/billing/pricing">
     Compare plans.
