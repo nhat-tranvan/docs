@@ -736,7 +736,7 @@
     {
       name: 'get_agent_integration_hub',
       description:
-        'Return official CloudThinker integration endpoints for AI agents and developers: Docs MCP, App Code Mode MCP, CLI install commands, SDKs, A2A, WebMCP surfaces, and verified benchmarks.',
+        'Return official CloudThinker integration endpoints for AI agents and developers: Docs MCP, App Code Mode MCP, CLI install commands, A2A, WebMCP surfaces, and verified benchmarks.',
       annotations: { readOnlyHint: true },
       inputSchema: {
         type: 'object',
@@ -766,7 +766,6 @@
             guide: 'https://docs.cloudthinker.io/guide/cli/overview',
           },
           developerInterfaces: {
-            officialSdks: 'https://docs.cloudthinker.io/guide/api/sdks',
             a2aProtocol: 'https://docs.cloudthinker.io/guide/api/a2a',
             restApi: 'https://docs.cloudthinker.io/guide/api/overview',
           },
