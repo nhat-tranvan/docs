@@ -1,21 +1,23 @@
 ---
 title: Google Cloud Platform
-description: "Connect a Google Cloud project with a service account JSON key so agents can investigate compute, GKE, BigQuery, identity, and cost."
+description: "Connect Google Cloud without a key, or with a service account JSON key, so agents can investigate compute, GKE, BigQuery, identity, and cost."
 icon: "/images/icons/gcp.svg"
 ---
 
 import ConnectionSecurity from '/snippets/connection-security.mdx';
 
-CloudThinker runs the Google Cloud CLI against your projects to answer questions about compute, GKE, BigQuery, storage, identity, and cost. You connect with a service account's JSON key, and that service account's IAM roles decide what agents can reach.
+CloudThinker runs the Google Cloud CLI against your projects to answer questions about compute, GKE, BigQuery, storage, identity, and cost. You connect with **Keyless** sign-in, which uses Workload Identity Federation and stores no key, or with a service account's JSON key. Either way, a service account's IAM roles decide what agents can reach.
 
-<Warning>
-The connection takes a service account JSON key only. Workload Identity Federation and impersonation aren't supported.
-</Warning>
+| Sign-in method | How it works | Use it when |
+|---|---|---|
+| **Keyless (recommended)** | You run one script in Cloud Shell. CloudThinker gets short-lived access, and there is no key to store or rotate. | You use CloudThinker Cloud or CloudThinker Enterprise from AWS Marketplace |
+| **Service account key** | You create a JSON key and upload it. | Your install doesn't show **Sign-in method**, or a project ID has a domain prefix such as `example.com:my-project` |
 
 ## Prerequisites
 
 - A Google Cloud project where you can create service accounts and grant IAM roles.
-- Permission to create service account keys. If your organization enforces `constraints/iam.disableServiceAccountKeyCreation` (the default on organizations created since May 2024), ask your organization policy admin for an exception on this project before you start. Policy changes can take a few minutes to apply.
+- For keyless: permission to create a workload identity pool and a service account, and to grant roles on each project you connect. **Owner** on the projects covers it.
+- For a key: permission to create service account keys. If your organization enforces `constraints/iam.disableServiceAccountKeyCreation` (the default on organizations created since May 2024), ask your organization policy admin for an exception on this project before you start. Policy changes can take a few minutes to apply.
 - The APIs for the services you want answers about, enabled in every project the connection should cover. Agents get `API not enabled` for any service that's off. Enabling APIs needs **Service Usage Admin** (`roles/serviceusage.serviceUsageAdmin`) or Owner on the project. A common set, covering projects, inventory, GKE, BigQuery, IAM reviews, metrics, logs, and Cloud Storage:
 
   <Tabs>
@@ -54,7 +56,29 @@ The connection takes a service account JSON key only. Workload Identity Federati
 - The **Admin** role in your CloudThinker workspace, which can add and edit connections. See [Roles](/guide/security/roles).
 - For cost questions and [Optimize](/guide/cost-optimization/overview): a Cloud Billing **Standard usage cost** export to BigQuery. The export dataset must be in the same project as the service account, because Optimize only reads billing tables in the connected project. To create it, a **Billing Account Administrator** goes to **Billing → Billing export → BigQuery export**, and under **Standard usage cost** clicks **Edit settings**. See [Google's setup guide](https://cloud.google.com/billing/docs/how-to/export-data-bigquery-setup). A new export can take a few hours before its first rows appear, so Optimize may look empty on day one.
 
-## Setup
+## Setup without a key
+
+<Steps>
+  <Step title="Open the connect dialog">
+    Open **Settings → Workspace → Connections**, select **Google Cloud Platform**, and click **Connect**. Under **Sign-in method**, keep **Keyless (recommended)**.
+  </Step>
+  <Step title="Run the setup script">
+    Copy the setup script from the dialog. Open [Cloud Shell](https://shell.cloud.google.com/), choose the main project with `gcloud config set project PROJECT_ID`, and paste the script. When it asks which other projects to connect, enter one project ID per line, enter `all`, or press Enter to connect only the main project. One connection can read up to 1,000 projects.
+
+    The script creates a workload identity pool named `cloudthinker` and a read-only service account in the main project. It grants the service account **Viewer** on each project you chose, and **BigQuery Job User** on the main project.
+  </Step>
+  <Step title="Paste the result">
+    Copy the last line the script prints into **Setup result**. It contains no secret. Pick your **Default region** and click **Connect**.
+
+    **Success state:** the project shows a **Connected** status.
+  </Step>
+</Steps>
+
+To add a project later, run the script again and list every project you want, or enter `all`. Then paste the new result into the connection.
+
+For Optimize, choose the project that holds your billing export as the main project.
+
+## Setup with a service account key
 
 Create the service account in Google Cloud first, then upload its key to CloudThinker.
 
@@ -139,7 +163,7 @@ Then connect it in CloudThinker:
     Fill in **Alias** (for example `prod-gcp`) and **Description** (for example `Production GCP project, GKE workloads`). Agents read the description to pick the right connection when you have several.
   </Step>
   <Step title="Upload the key and pick a region">
-    Drag the JSON key file into **GOOGLE_SERVICE_ACCOUNT_KEY**, or click to browse for it. Pick your main region from the **GCP_DEFAULT_REGION** list. It defaults to `us-central1`. Click **Connect**.
+    If the dialog shows **Sign-in method**, choose **Service account key**. Drag the JSON key file into **GOOGLE_SERVICE_ACCOUNT_KEY**, or click to browse for it. Pick your main region from the **GCP_DEFAULT_REGION** list. It defaults to `us-central1`. Click **Connect**.
 
     **Success state:** the status moves through **Connecting** and **Verifying**, and the project shows a **Connected** status. If Optimize isn't on for this project yet, CloudThinker asks **Turn on Optimize?** instead of starting a deep look: click **Turn on Optimize** to start the first cost scan, or **Not now**. To have the agent explore the project, open the card's **More** menu and choose **Try in chat**. See [What happens after you connect](/guide/connections/overview#what-happens-after-you-connect).
   </Step>
@@ -283,7 +307,7 @@ To lock writes in CloudThinker as well, open **Settings → Workspace → Connec
 <Accordion title="You can't create a key: key creation is disabled">
 **Cause:** the organization policy `constraints/iam.disableServiceAccountKeyCreation` is enforced.
 
-**Fix:** ask an organization policy admin to allow key creation for this project, or to create the key for you. If the exception is already granted, wait a few minutes: policy changes take time to apply. Also check that a policy set lower down, on the project or its folder, doesn't still enforce the constraint.
+**Fix:** use [keyless sign-in](#setup-without-a-key), which needs no key. To use a key anyway, ask an organization policy admin to allow key creation for this project, or to create the key for you. If the exception is already granted, wait a few minutes: policy changes take time to apply. Also check that a policy set lower down, on the project or its folder, doesn't still enforce the constraint.
 </Accordion>
 
 <Accordion title="The upload is rejected or the test fails right away">
