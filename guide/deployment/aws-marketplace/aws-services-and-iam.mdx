@@ -7,47 +7,42 @@ icon: key
 
 This page lists every AWS resource the CloudThinker Enterprise CloudFormation stack creates, every IAM role, and what each role may do. Everything is in your account and Region; CloudThinker gets no IAM user, no access key, and no role it can assume.
 
-## Cluster modes
-
-The `ClusterMode` parameter decides how much the stack builds.
-
-| Mode | What the stack builds |
-|---|---|
-| `new` | The network, the EKS cluster, and everything below |
-| `existing` | You bring a VPC, subnets, and an EKS cluster. The stack skips the rows marked **new only**. |
-
 ## AWS services
 
-| Service | What the stack creates | Mode |
-|---|---|---|
-| Amazon VPC | One VPC across two Availability Zones with public, private, data, and sandbox subnets; an internet gateway; one NAT gateway with an Elastic IP; route tables | new only |
-| Amazon EC2 | Security groups for the sandbox nodes, Aurora, ElastiCache, and the installer function, and their rules; two launch templates that require IMDSv2 and encrypted 100 GB gp3 disks | both |
-| Amazon EKS | One cluster with a private API endpoint, the `vpc-cni`, `kube-proxy`, `coredns`, and `aws-ebs-csi-driver` add-ons, an IAM OIDC provider, and the `general` app node group | new only |
-| Amazon EKS | The `opensandbox-kata` sandbox node group (nested virtualization on, each sandbox in its own Kata Containers VM), and an access entry for the installer role | both |
-| Amazon Aurora PostgreSQL | One Serverless v2 cluster with one writer, encrypted, TLS required, deletion protection on, 7-day backups, RDS Data API on | both |
-| Amazon ElastiCache | One Valkey node, encrypted in transit and at rest, with an AUTH password | both |
-| Amazon S3 | One private, versioned bucket for files, attachments, and images; KMS-encrypted; public access blocked; TLS-only bucket policy | both |
-| AWS KMS | One customer managed key, rotation on, with an alias | both |
-| AWS Secrets Manager | Five secrets: Aurora master password, app database password, cache password, app keys, and the first administrator's one-time setup link | both |
-| AWS Lambda | Two functions, the launch check and the installer, with a code signing config that accepts only code CloudThinker signed | both |
-| Amazon CloudWatch Logs | One log group per function, kept 90 days | both |
-| AWS Certificate Manager | One public certificate for the managed install address | managed address only |
-| AWS IAM | The nine roles below | both |
-| Elastic Load Balancing | Network Load Balancers, created at runtime by the AWS Load Balancer Controller, not by the template | both |
+| Service | What the stack creates |
+|---|---|
+| Amazon VPC | One VPC across two Availability Zones with public, private, data, and sandbox subnets; an internet gateway; one NAT gateway with an Elastic IP; route tables |
+| Amazon EC2 | Security groups for the sandbox nodes, Aurora, ElastiCache, EFS, and the installer function, and their rules; two launch templates that require IMDSv2 and encrypted 100 GB gp3 disks |
+| Amazon EKS | One cluster with a private API endpoint, the `vpc-cni`, `kube-proxy`, `coredns`, `aws-ebs-csi-driver`, and `aws-efs-csi-driver` add-ons, an IAM OIDC provider, and the `general` app node group |
+| Amazon EKS | The `opensandbox-kata` sandbox node group (nested virtualization on, each sandbox in its own Kata Containers VM), and an access entry for the installer role |
+| Amazon Aurora PostgreSQL | One Serverless v2 cluster with one writer, encrypted, TLS required, deletion protection on, 7-day backups, RDS Data API on |
+| Amazon ElastiCache | One Valkey node, encrypted in transit and at rest, with an AUTH password |
+| Amazon EFS | One file system for workspace files that agents keep, encrypted with the stack's KMS key, TLS required, automatic backups on; one access point and two mount targets |
+| Amazon S3 | One private, versioned bucket for files, attachments, and images; KMS-encrypted; public access blocked; TLS-only bucket policy |
+| AWS KMS | One customer managed key, rotation on, with an alias |
+| AWS Secrets Manager | Five secrets: Aurora master password, app database password, cache password, app keys, and the first administrator's one-time setup link |
+| AWS Lambda | Two functions, the launch check and the installer, with a code signing config that accepts only code CloudThinker signed |
+| Amazon CloudWatch Logs | One log group per function, kept 90 days. With CloudWatch turned on, the `amazon-cloudwatch-observability` add-on and four log groups, kept 30 days |
+| AWS Certificate Manager | One public certificate for the managed install address. The optional Grafana and Langfuse addresses need their own certificate |
+| AWS IAM | The ten roles below, plus one for each optional tool that needs it |
+| Elastic Load Balancing | Network Load Balancers, created at runtime by the AWS Load Balancer Controller, not by the template |
 
-When you delete the stack, it keeps the KMS key, Aurora, the S3 bucket, and the database and app-key secrets, so your data stays readable.
+When you delete the stack, it keeps the KMS key, Aurora, the EFS file system, the S3 bucket, the VPC and its data subnets, and the database and app-key secrets, so your data stays readable.
 
 ## How roles are used
 
 | Role | Used by | Trusts |
 |---|---|---|
-| Cluster role (new only) | The EKS control plane | `eks.amazonaws.com` |
+| Cluster role | The EKS control plane | `eks.amazonaws.com` |
 | Node role | App nodes | `ec2.amazonaws.com` |
 | Sandbox node role | Sandbox nodes | `ec2.amazonaws.com` |
 | App role | The CloudThinker app and its hook jobs | One named Kubernetes service account, through the cluster's OIDC provider |
 | Upgrader role | The CloudThinker upgrader | One named service account |
 | Load balancer controller role | The AWS Load Balancer Controller | One named service account |
-| EBS CSI driver role (new only) | The EBS CSI driver | One named service account |
+| EBS CSI driver role | The EBS CSI driver | One named service account |
+| EFS CSI driver role | The EFS CSI driver | One named service account |
+| CloudWatch role (optional) | The CloudWatch agent, when you turn CloudWatch on | One named service account |
+| Langfuse role (optional) | Langfuse in your cluster, when you turn it on | One named service account |
 | Launch check role | The launch check function | `lambda.amazonaws.com` |
 | Installer role | The installer function | `lambda.amazonaws.com` |
 
@@ -61,6 +56,9 @@ Wildcards (`*`) appear only where an AWS action does not support resource-level 
 | Node role | AWS managed `AmazonEKSWorkerNodePolicy` (join the cluster), `AmazonEKS_CNI_Policy` (pod networking), `AmazonEC2ContainerRegistryReadOnly` (pull images), and `AmazonSSMManagedInstanceCore`, so your administrators can open a Session Manager shell on an app node. |
 | Sandbox node role | The same as the node role without Session Manager. |
 | EBS CSI driver role | AWS managed `AmazonEBSCSIDriverPolicy`, to create and attach the app's disks. |
+| EFS CSI driver role | AWS managed `AmazonEFSCSIDriverPolicy`, to mount the file system. |
+| CloudWatch role | AWS managed `CloudWatchAgentServerPolicy`, to write logs and metrics. |
+| Langfuse role | Read, write, and delete objects under the `langfuse/` prefix of the stack's bucket, list that prefix, and use the stack's KMS key only through Amazon S3. |
 
 ## App role
 
@@ -69,12 +67,14 @@ Wildcards (`*`) appear only where an AWS action does not support resource-level 
 | 1 | Read, write, and delete objects in the stack's bucket only. |
 | 2 | List that bucket and read its Region. |
 | 3 | Use the stack's KMS key, only through Amazon S3. |
-| 4 | Invoke Amazon Bedrock foundation models and inference profiles, including cross-Region and global profiles, and read inference profiles. Limited to foundation-model ARNs and inference profiles in your account. |
+| 4 | Invoke Amazon Bedrock foundation models and inference profiles, including cross-Region and global profiles, count tokens, and read inference profiles. Limited to foundation-model ARNs and inference profiles in your account. |
 | 5 | List Bedrock foundation models and inference profiles (`*`, list calls only). |
-| 6 | Bring your own Bedrock key in IAM role mode: assume a role you tagged `cloudthinker-byok` = `true`, only with an External ID that starts with `ct-`. |
-| 7 | AWS connections in IAM role mode: assume a role you tagged `cloudthinker-connection` = `true`, in this account or another one. That role's trust policy must name this role. Untagged roles are never assumable. |
-| 8 | With email through SES, or email off: send email through SES from identities in this account and Region. With SES outside Quick Launch, only from the stack's sender address. |
+| 6 | Bring your own Bedrock key in IAM role mode: assume a role you tagged `cloudthinker-byok` = `true`, in this account or another one, only with an External ID that starts with `ct-`. |
+| 7 | AWS connections in IAM role mode: assume a role you tagged `cloudthinker-connection` = `true`, in this account or another one. That role's trust policy decides who may assume it. |
+| 8 | With email through SES, or email off: send email through SES from identities in this account and Region. |
 | 9 | With email through SES, or email off: read and create SES email identities and read the SES account status in this Region, so an admin can set up the sender later. |
+
+A role in the install's own account that names the app role in its trust policy can be assumed without a tag, because AWS allows that from the trust policy alone. A role in another account, or one that trusts an account root, needs the tag.
 
 ## Upgrader role
 
@@ -108,17 +108,16 @@ The launch check runs at stack create, update, and delete, outside your VPC. It 
 | # | What it allows |
 |---|---|
 | 1 | Write its own log group only. |
-| 2 | Read the install token secret and, if you set one, your SMTP password secret, only to check it is readable. |
+| 2 | Read the install token secret and, if you set them, your SMTP password and Langfuse secrets, only to check they are readable. |
 | 3 | Describe this stack and its resources. |
-| 4 | Describe Availability Zones, subnets, security groups, and VPCs (`*`, describe calls only). |
-| 5 | Existing mode: describe your cluster, its node groups, and its `vpc-cni` add-on (that cluster only), and read IAM OIDC providers. |
-| 6 | Custom address: describe the certificate you named. |
-| 7 | Request and tag an ACM certificate, only with the `cloudthinker:install` tag (`*`, a new certificate has no ARN yet). |
-| 8 | Describe and delete only certificates in this account and Region that carry that tag. |
-| 9 | Quick Launch email setup with SES: read the SES account status, and read and create SES email identities to start sender verification. |
-| 10 | Invoke its own function only, to keep waiting for certificate validation. |
-| 11 | Describe the stacks in this account and Region, to find the CloudFormation service role this stack or its Quick Launch stack runs with. |
-| 12 | Run the IAM policy simulator on this account's roles, to check that the stack's service role may create the stack's resources. It assumes no role and changes nothing. |
+| 4 | Describe Availability Zones, subnets, security groups, VPCs, instances, Elastic IPs, and NAT gateways, and list EKS clusters (`*`, read-only calls). |
+| 5 | Read the five service quotas in [Before you start](/guide/deployment/aws-marketplace/before-you-start#account-quotas), and AWS default quota values. |
+| 6 | Request and tag an ACM certificate, only with the `cloudthinker:install` tag (`*`, a new certificate has no ARN yet). |
+| 7 | Describe and delete only certificates in this account and Region that carry that tag. |
+| 8 | Quick Launch email setup with SES: read the SES account status, and read and create SES email identities to start sender verification. |
+| 9 | Invoke its own function only, to keep waiting for certificate validation. |
+| 10 | Describe the stacks in this account and Region, to find the CloudFormation service role this stack or its Quick Launch stack runs with. |
+| 11 | Run the IAM policy simulator on this account's roles, to check that the stack's service role may create the stack's resources. It assumes no role and changes nothing. |
 
 ## Installer role
 
@@ -127,7 +126,7 @@ The installer runs inside your VPC on stack create, update, and delete. It prepa
 | # | What it allows |
 |---|---|
 | 1 | Write its own log group, and manage the network interfaces a function in a VPC needs (`*`). |
-| 2 | Read the install token, the stack's five secrets, and, if you set one, your SMTP password secret. |
+| 2 | Read the install token, the stack's database, cache, and app key secrets, and, if you set them, your SMTP password and Langfuse secrets. |
 | 3 | Write the app keys, app database password, and one-time setup link secrets. |
 | 4 | Run SQL through the RDS Data API on this install's Aurora cluster only, to create the app's database user. It has no network path to the database. |
 | 5 | Decrypt and generate data keys with the stack's KMS key only. |
@@ -144,7 +143,7 @@ The installer also has an EKS access entry with `AmazonEKSClusterAdminPolicy`, k
 | Who | What |
 |---|---|
 | Your account root | Full control of the key, through your own IAM policies |
-| CloudWatch Logs in this Region | Encrypt and decrypt only for the installer's log group |
+| CloudWatch Logs in this Region | Encrypt and decrypt only for the installer's log group and, with CloudWatch turned on, the cluster's log groups |
 
 ## Related
 
