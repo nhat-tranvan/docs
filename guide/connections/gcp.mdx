@@ -10,14 +10,19 @@ CloudThinker runs the Google Cloud CLI against your projects to answer questions
 
 | Sign-in method | How it works | Use it when |
 |---|---|---|
-| **Keyless (recommended)** | You run one script in Cloud Shell. CloudThinker gets short-lived access, and there is no key to store or rotate. | You use CloudThinker Cloud or CloudThinker Enterprise from AWS Marketplace |
-| **Service account key** | You create a JSON key and upload it. | Your install doesn't show **Sign-in method**, or a project ID has a domain prefix such as `example.com:my-project` |
+| **Keyless** *(recommended)* | Run one script (Cloud Shell, PowerShell, or Terraform). CloudThinker gets short-lived access, and there is no key to store or rotate. | You use CloudThinker Cloud or CloudThinker Enterprise from AWS Marketplace |
+| **Service Account Key** | Create a JSON key and upload it. | Your install doesn't show the **Keyless** tab, or a project ID has a domain prefix such as `example.com:my-project` |
 
 ## Prerequisites
 
 - A Google Cloud project where you can create service accounts and grant IAM roles.
-- For keyless: permission to create a workload identity pool and a service account, and to grant roles on each project you connect. **Owner** on the projects covers it.
-- For a key: permission to create service account keys. If your organization enforces `constraints/iam.disableServiceAccountKeyCreation` (the default on organizations created since May 2024), ask your organization policy admin for an exception on this project before you start. Policy changes can take a few minutes to apply.
+- **For Keyless:**
+  - Permission to create a Workload Identity Pool and a service account, and to grant roles on each project you connect. **Owner** on the projects covers it.
+  - Because no service account key is created, `constraints/iam.disableServiceAccountKeyCreation` does **not** need an exception.
+  - Because the service account lives in your own Google Cloud organization, `constraints/iam.allowedPolicyMemberDomains` does **not** block setup.
+  - If your organization enforces `constraints/iam.workloadIdentityPoolAwsAccounts`, allowlist the CloudThinker AWS account ID shown in the **Manual values** tab before running setup.
+  - If you use **VPC Service Controls**, allow `sts.googleapis.com` and `iamcredentials.googleapis.com` token exchange on the setup project.
+- **For Service Account Key:** permission to create service account keys. If your organization enforces `constraints/iam.disableServiceAccountKeyCreation` (the default on organizations created since May 2024), ask your organization policy admin for an exception on this project before you start. Policy changes can take a few minutes to apply.
 - The APIs for the services you want answers about, enabled in every project the connection should cover. Agents get `API not enabled` for any service that's off. Enabling APIs needs **Service Usage Admin** (`roles/serviceusage.serviceUsageAdmin`) or Owner on the project. A common set, covering projects, inventory, GKE, BigQuery, IAM reviews, metrics, logs, and Cloud Storage:
 
   <Tabs>
@@ -58,25 +63,99 @@ CloudThinker runs the Google Cloud CLI against your projects to answer questions
 
 ## Setup without a key
 
+Keyless sign-in uses short-lived (1-hour) OAuth tokens minted via Google Cloud Workload Identity Federation. Every CloudThinker workspace gets its own session ARN (`ct-gcp-<workspace_id>`), WIF provider, and service account (`ct-reader-<workspace_short_id>`), so another workspace cannot reuse your setup result.
+
 <Steps>
   <Step title="Open the connect dialog">
-    Open **Settings → Workspace → Connections**, select **Google Cloud Platform**, and click **Connect**. Under **Sign-in method**, keep **Keyless (recommended)**.
+    Open **Settings → Workspace → Connections**, select **Google Cloud Platform**, and click **Connect**. Keep the **Keyless** tab selected and pick your **Default GCP region**.
   </Step>
   <Step title="Run the setup script">
-    Copy the setup script from the dialog. Open [Cloud Shell](https://shell.cloud.google.com/), choose the main project with `gcloud config set project PROJECT_ID`, and paste the script. When it asks which other projects to connect, enter one project ID per line, enter `all`, or press Enter to connect only the main project. One connection can read up to 1,000 projects.
+    Under **1. Run Setup Script**, choose one of four ready-to-use formats pre-filled for your workspace. Click **View script** to inspect everything before running.
 
-    The script creates a workload identity pool named `cloudthinker` and a read-only service account in the main project. It grants the service account **Viewer** on each project you chose, and **BigQuery Job User** on the main project.
+    <Tabs>
+      <Tab title="Cloud Shell">
+        Click **Copy setup script**, click **Open Cloud Shell**, paste the script into Cloud Shell, and press Enter.
+
+        - The script lists your active Google Cloud projects in one numbered list (putting your current `gcloud` project at `1)` if one is set, or auto-selecting when you only have one project). Press Enter to connect `1)`, enter numbers (for example `1, 2`), enter project IDs, or type `all` (up to 1,000 projects). The first project hosts the Workload Identity Pool and service account.
+        - It enables `iam.googleapis.com`, `iamcredentials.googleapis.com`, `sts.googleapis.com`, and `cloudresourcemanager.googleapis.com`, creates (or undeletes) the `cloudthinker` Workload Identity Pool and workspace-pinned AWS provider, creates the read-only service account (`ct-reader-<id>`), and grants **Viewer** on every selected project plus **BigQuery Job User** on the first project.
+        - At the end, it prints one JSON setup line containing **no secrets**.
+      </Tab>
+      <Tab title="Terraform">
+        Switch to the **Terraform** tab and click **Copy Terraform**. Save the snippet as `cloudthinker_gcp_wif.tf`, pass your `project_id` (and optional `additional_project_ids`, `folder_id`, or `org_id`), and run:
+
+        <Tabs>
+          <Tab title="macOS / Linux">
+            ```bash
+            terraform init
+            terraform apply -var="project_id=YOUR_PROJECT_ID"
+            terraform output -raw setup_result
+            ```
+          </Tab>
+          <Tab title="Windows (PowerShell)">
+            ```powershell
+            terraform init
+            terraform apply -var="project_id=YOUR_PROJECT_ID"
+            terraform output -raw setup_result
+            ```
+          </Tab>
+        </Tabs>
+
+        Copy the JSON line printed by `terraform output -raw setup_result`.
+      </Tab>
+      <Tab title="PowerShell">
+        If you run `gcloud` locally on Windows instead of Cloud Shell, switch to the **PowerShell** tab, click **Copy PowerShell**, and run it in a signed-in PowerShell window (`gcloud auth login`). Like the Cloud Shell script, it prompts you to pick a project if none is set, lets you add extra projects (or `all`), and prints the non-secret JSON line at the end.
+      </Tab>
+      <Tab title="Manual values">
+        Switch to the **Manual values** tab to copy your workspace's **AWS Account ID**, **Workload Identity Pool ID**, **Provider ID**, **Service Account ID**, **Session ARN**, **Subject**, **Attribute mapping**, and **Attribute condition** into your own IAM / IaC setup. These values are trust-policy identifiers, not secrets.
+      </Tab>
+    </Tabs>
   </Step>
-  <Step title="Paste the result">
-    Copy the last line the script prints into **Setup result**. It contains no secret. Pick your **Default region** and click **Connect**.
+  <Step title="Paste the setup result and connect">
+    Paste the printed JSON line into **2. Paste Setup Result**, optionally expand **Advanced** to set an alias or description, and click **Connect**.
 
-    **Success state:** the project shows a **Connected** status.
+    **Success state:** CloudThinker tests sign-in immediately against Google Cloud and shows **Connected** (`Keyless`).
   </Step>
 </Steps>
 
-To add a project later, run the script again and list every project you want, or enter `all`. Then paste the new result into the connection.
+### Add projects to an existing Keyless connection
 
-For Optimize, choose the project that holds your billing export as the main project.
+Open the connection, click **Edit → Replace…**, copy the setup script right inside the Edit dialog, re-run it with every project you want (numbers, project IDs, or `all`), and paste the new setup result. For Optimize, keep the project that holds your BigQuery billing export as the main setup project.
+
+## Switch between Service Account Key and Keyless
+
+You can migrate an existing Google Cloud connection in place without recreating it. Your **alias**, **description**, **environment**, **approval rules**, and **Optimize history** stay intact.
+
+<Tabs>
+  <Tab title="Switch from Service Account Key to Keyless">
+    <Steps>
+      <Step title="Open Edit credentials">
+        Go to **Settings → Workspace → Connections → Google Cloud Platform**, click **Edit** on your existing connection, then click **Replace…**.
+      </Step>
+      <Step title="Switch sign-in method to Keyless">
+        Select **Keyless**. The workspace's pre-filled setup script appears right inside the Edit dialog.
+      </Step>
+      <Step title="Run the setup script and paste the result">
+        Copy the setup script, run it in Cloud Shell (or PowerShell / Terraform), and paste the printed non-secret JSON line into **Setup result**.
+      </Step>
+      <Step title="Save and delete the old JSON key in Google Cloud">
+        Click **Save**. CloudThinker immediately deletes the stored JSON private key, purges old cached credentials, and verifies keyless sign-in. Afterward, open **IAM & Admin → Service Accounts → Keys** in Google Cloud and delete the old JSON key.
+      </Step>
+    </Steps>
+  </Tab>
+  <Tab title="Switch from Keyless to Service Account Key">
+    <Steps>
+      <Step title="Open Edit credentials">
+        Go to **Settings → Workspace → Connections → Google Cloud Platform**, click **Edit** on your connection, then click **Replace…**.
+      </Step>
+      <Step title="Switch sign-in method to Service Account Key">
+        Select **Service Account Key**, upload your service account JSON key file, and click **Save**.
+      </Step>
+      <Step title="Clean up the old keyless setup (optional)">
+        CloudThinker removes the saved keyless setup and invalidates cached federated tokens right away. If you no longer need keyless access in Google Cloud, remove the `cloudthinker` Workload Identity Pool provider or `ct-reader-*` service account IAM bindings in your GCP project.
+      </Step>
+    </Steps>
+  </Tab>
+</Tabs>
 
 ## Setup with a service account key
 
@@ -159,11 +238,8 @@ Then connect it in CloudThinker:
   <Step title="Open the connect dialog">
     Open **Settings → Workspace → Connections**, select **Google Cloud Platform**, and click **Connect**.
   </Step>
-  <Step title="Name the project">
-    Fill in **Alias** (for example `prod-gcp`) and **Description** (for example `Production GCP project, GKE workloads`). Agents read the description to pick the right connection when you have several.
-  </Step>
   <Step title="Upload the key and pick a region">
-    If the dialog shows **Sign-in method**, choose **Service account key**. Drag the JSON key file into **GOOGLE_SERVICE_ACCOUNT_KEY**, or click to browse for it. Pick your main region from the **GCP_DEFAULT_REGION** list. It defaults to `us-central1`. Click **Connect**.
+    Switch to the **Service Account Key** tab if tabs are shown. Pick your **Default GCP region**, then drag the JSON key file into **Service account key (JSON)** or click to browse for it. Expand **Advanced** to set an **Alias** (for example `prod-gcp`) and **Description**, then click **Connect**.
 
     **Success state:** the status moves through **Connecting** and **Verifying**, and the project shows a **Connected** status. If Optimize isn't on for this project yet, CloudThinker asks **Turn on Optimize?** instead of starting a deep look: click **Turn on Optimize** to start the first cost scan, or **Not now**. To have the agent explore the project, open the card's **More** menu and choose **Try in chat**. See [What happens after you connect](/guide/connections/overview#what-happens-after-you-connect).
   </Step>
@@ -179,14 +255,15 @@ Then connect it in CloudThinker:
 
 | Option | How | Best when |
 |---|---|---|
-| One service account, many projects | Grant the same roles to the service account in each project, or once on a folder or the organization | You want one connection that can look across projects |
+| Keyless multi-project | Re-run the setup script and list all project IDs (or `all`, up to 1,000 projects) | You want one keyless connection across many projects |
+| One service account, many projects | Grant the same roles to the service account in each project, or once on a folder or the organization | You use a JSON key and want one connection across projects |
 | One connection per project | Repeat the setup in each project and click **Connect** again on **Google Cloud Platform** with a new alias | Projects belong to different teams, or sit on different billing accounts, each with its export in the connected project |
 
 <Warning>
-An [approval rule](/guide/approvals/rules) covers a whole connection, so a folder grant that mixes production and dev projects gets the same rules for all of them. Use one connection per project when they need different approval rules.
+An [approval rule](/guide/approvals/rules) covers a whole connection, so a multi-project or folder grant that mixes production and dev projects gets the same rules for all of them. Use separate connections when they need different approval rules.
 </Warning>
 
-Optimize reads billing only from the project the key belongs to (its `project_id`), whichever option you pick. A per-project connection whose project doesn't hold a billing export gets no Optimize cost data. The billing export covers every project on its billing account, so put the service account in the project that holds the export, grant **Viewer** on the folder or organization, and connect once. To grant on a folder you need **Folder IAM Admin** (`roles/resourcemanager.folderIamAdmin`). To grant on the organization you need **Organization Administrator** (`roles/resourcemanager.organizationAdmin`):
+Optimize reads billing only from the main connected project (`project_id`), whichever option you pick. A per-project connection whose project doesn't hold a billing export gets no Optimize cost data. The billing export covers every project on its billing account, so put the service account in the project that holds the export, grant **Viewer** on the other projects, folder, or organization, and connect once. To grant on a folder you need **Folder IAM Admin** (`roles/resourcemanager.folderIamAdmin`). To grant on the organization you need **Organization Administrator** (`roles/resourcemanager.organizationAdmin`):
 
 <Tabs>
   <Tab title="macOS / Linux">
@@ -231,10 +308,12 @@ Optimize reads billing only from the project the key belongs to (its `project_id
 
 | Field | Description | Example |
 |---|---|---|
-| **Alias** | Short name for this connection. Blank picks one for you. | `prod-gcp` |
+| **Sign-in method** | **Keyless** (Workload Identity Federation) or **Service Account Key** | `Keyless` |
+| **Default GCP region** | Starting region for agent commands, picked from a searchable list | `us-central1` |
+| **Setup result** *(Keyless)* | Non-secret JSON line printed by the setup script or `terraform output -raw setup_result` | `{"project_id":"...","pool_id":"cloudthinker",...}` |
+| **Service account key (JSON)** *(Key)* | The service account's downloaded JSON key file | `cloudthinker-key.json` |
+| **Alias** | Short name for this connection (under **Advanced**). Blank picks one for you. | `prod-gcp` |
 | **Description** | What the project is. Agents use it to choose between connections. | `Production GCP project` |
-| **GOOGLE_SERVICE_ACCOUNT_KEY** | The service account's JSON key file, uploaded | `cloudthinker-key.json` |
-| **GCP_DEFAULT_REGION** | Starting region for agent commands, picked from a searchable list. Defaults to `us-central1`. | `us-central1` |
 
 The key file is JSON with fields such as `type`, `project_id`, `private_key`, and `client_email`. Upload it unchanged.
 
@@ -280,7 +359,7 @@ If your organization bans basic roles, grant predefined read roles for the areas
 Which Google Cloud projects can you reach through my GCP connection, and which services are enabled in each?
 ```
 
-The answer lists your real project IDs. With a folder or organization grant, every project under it should appear.
+The answer lists your real project IDs. With a multi-project, folder, or organization grant, every covered project should appear.
 
 ### Example prompts
 
@@ -303,6 +382,36 @@ Break down last month's Google Cloud spend by project and service
 To lock writes in CloudThinker as well, open **Settings → Workspace → Connections**, select **Google Cloud Platform**, and turn off the **Allow writes** switch on its detail panel.
 
 ## Troubleshooting
+
+<Accordion title="Partial-project warning: CloudThinker can't read these projects">
+**Cause:** keyless sign-in succeeded on your main project, but the service account lacks read access on one or more additional projects.
+
+**Fix:** grant **Viewer** (`roles/viewer`) to the service account on the named projects, or open **Edit → Replace…** and re-run the setup script with your current project list.
+</Accordion>
+
+<Accordion title="Pool, provider, or attribute condition mismatch">
+**Cause:** the setup result came from a different workspace, or the provider's AWS account or attribute condition no longer matches.
+
+**Fix:** open **Edit → Replace…**, copy the workspace's setup script (or Terraform snippet), re-run it, and paste the new setup result.
+</Accordion>
+
+<Accordion title="VPC Service Controls or AWS account org policy blocked keyless sign-in">
+**Cause:** a VPC Service Controls perimeter blocked `sts.googleapis.com` or `iamcredentials.googleapis.com`, or `constraints/iam.workloadIdentityPoolAwsAccounts` rejected CloudThinker's AWS account.
+
+**Fix:** allowlist CloudThinker's AWS account ID (from the **Manual values** tab) in `iam.workloadIdentityPoolAwsAccounts`, and allow token exchange on the setup project in your VPC-SC perimeter.
+</Accordion>
+
+<Accordion title="Soft-deleted Workload Identity Pool or Provider">
+**Cause:** Google Cloud keeps deleted WIF pools and providers in a 30-day soft-delete state.
+
+**Fix:** re-running the Cloud Shell or PowerShell setup script automatically undeletes and updates the `cloudthinker` pool and provider. For Terraform, run `gcloud iam workload-identity-pools undelete cloudthinker --location=global --project=PROJECT_ID` and re-import.
+</Accordion>
+
+<Accordion title="Long command fails with CloudProxyTokenExpired">
+**Cause:** keyless tokens expire after 1 hour. A single command that runs longer than its token window cannot renew mid-command.
+
+**Fix:** re-run the command (CloudThinker mints a fresh token automatically), or split long tasks into smaller steps.
+</Accordion>
 
 <Accordion title="You can't create a key: key creation is disabled">
 **Cause:** the organization policy `constraints/iam.disableServiceAccountKeyCreation` is enforced.
@@ -337,15 +446,16 @@ To lock writes in CloudThinker as well, open **Settings → Workspace → Connec
 <Accordion title="The connection shows Error">
 **Cause:** the key was deleted or disabled, or an organization policy (`constraints/iam.serviceAccountKeyExpiryHours`) expired it.
 
-**Fix:** create a new key, then open the connection and click **Replace credentials** to upload it. That opens the same dialog as **Edit**. Scheduled work resumes once the status is **Connected**.
+**Fix:** create a new key (or switch to **Keyless**), then open the connection and click **Replace credentials** to upload it. That opens the same dialog as **Edit**. Scheduled work resumes once the status is **Connected**.
 </Accordion>
 
 ## Security
 
 <ConnectionSecurity />
 
-- **Delete local copies of the key.** After you upload the JSON file, delete it from your downloads folder or store it in a secret manager. It grants the service account's access to anyone who holds it.
-- **Rotate at least every 90 days.** Limit the key's lifetime with the [`constraints/iam.serviceAccountKeyExpiryHours`](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-service-accounts#limit_key_expiry) policy. To rotate, create a new key, click **Edit** on the project's row, upload it with **Replace…**, then delete the old key under the service account's **Keys** tab. See [Rotate a credential](/guide/connections/overview#rotate-a-credential).
+- **Keyless (Workload Identity Federation):** no private key is created or stored. CloudThinker exchanges an isolated per-workspace AWS session (`ct-gcp-<workspace_id>`) with zero AWS permissions for a 1-hour Google OAuth token.
+- **Delete local copies of the key.** If you use a JSON key, delete it from your downloads folder after uploading or store it in a secret manager. It grants the service account's access to anyone who holds it.
+- **Rotate at least every 90 days.** Limit the key's lifetime with the [`constraints/iam.serviceAccountKeyExpiryHours`](https://cloud.google.com/resource-manager/docs/organization-policy/restricting-service-accounts#limit_key_expiry) policy, or migrate in place to **Keyless** via **Edit → Replace…**. See [Rotate a credential](/guide/connections/overview#rotate-a-credential).
 
 ## Related
 
